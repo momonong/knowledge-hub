@@ -66,9 +66,15 @@ class ReadingRoomTests(unittest.TestCase):
         reader = page.by_id('reader-start')[1]
         self.assertIn('data-reading-room', reader)
         self.assertEqual((reader['data-tab'], reader['data-anchor']), ('original', 'S2.p1'))
+        outline = page.by_id('reader-outline')
+        self.assertIn('panel-lesson', ancestors('reader-outline'))
+        self.assertFalse(any(tag == 'details' or 'hidden' in attrs for tag, attrs in outline[2]))
+        self.assertIn('作法', raw[raw.index('id="reader-outline"'):raw.index('id="layer-guide"')])
+        self.assertIn('hidden', page.by_id('panel-original')[1])
         guide = page.by_id('layer-guide')
         self.assertIn('panel-lesson', ancestors('layer-guide'))
         self.assertFalse(any('hidden' in attrs for _, attrs in guide[2]))
+        self.assertTrue(any(tag == 'details' and 'open' not in attrs for tag, attrs in guide[2]))
         self.assertIn('panel-original', ancestors('figures'))
         self.assertIn('panel-original', ancestors('S2.p1'))
         self.assertTrue(any(attrs.get('href') == '/items/4/pdf?version=7'
@@ -77,8 +83,11 @@ class ReadingRoomTests(unittest.TestCase):
         self.assertFalse(any(tag == 'iframe' for tag, _, _ in page.elements))
         self.assertIn('conversation', ancestors('followup'))
         self.assertIn('hidden', page.by_id('conversation')[1])
-        self.assertTrue(any(tag == 'details' and 'open' not in attrs
+        self.assertTrue(any(tag == 'details' and 'open' in attrs
                             for tag, attrs in page.by_id('panel-notes')[2]))
+        self.assertEqual(page.by_id('reflection')[1]['rows'], '2')
+        self.assertTrue(any(tag == 'details' and 'open' not in attrs
+                            for tag, attrs in page.by_id('open-questions')[2]))
         self.assertTrue(any(tag == 'details' and 'open' not in attrs
                             for tag, attrs in page.by_id('study')[2]))
         self.assertIn('Return to the draft.', raw)

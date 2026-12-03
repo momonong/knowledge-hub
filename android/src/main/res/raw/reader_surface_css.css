@@ -170,6 +170,16 @@ html[data-kh-mobile][data-native-reader] :is(.reader-tabs,.room-tabs) button[ari
     border-bottom-color: var(--accent);
 }
 html[data-kh-mobile][data-native-reader] :is([data-reader-panel], [data-position]) { scroll-margin-block-start: 3.75rem; }
+
+@media (width < 940px) {
+  /* Anchor both edges so the Android keyboard cannot collapse the fixed follow-up panel. */
+  html[data-kh-mvp] .reading-room .room-drawer {
+    inset-block: 0;
+    max-block-size: none;
+    border-radius: 0;
+  }
+}
+
 html[data-kh-mobile][data-native-reader] .reader-heading { margin-bottom: .5rem; }
 html[data-kh-mobile][data-native-reader] #panel-original:has(> .kh-source-tools) > h2 {
     position: absolute;

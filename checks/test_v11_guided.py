@@ -432,6 +432,52 @@ class GuidedRoomTests(unittest.TestCase):
         self.assertEqual(result['model']['attempts'], 2)
         self.assertEqual(send.call_count, 2)
 
+    def test_cross_chip_validation_cannot_replace_the_authors_report_of_an_untested_scope(self):
+        scope = 'Determinism across chips of the same model was not studied.'
+        html = HTML.replace(b'Our evaluation is limited to static collections and does not cover online updates.',
+                            scope.encode())
+        _, self.version_id, _ = self.store.upsert_parsed_entry(parse_arxiv_html(html, SOURCE))
+        self.enable_schema()
+        false_claim = '實驗已在不同晶片上驗證結果完全相同。'
+
+        def model(_config, messages, **_kw):
+            answer = self.structured_answer(messages)
+            if 'limits' in answer:
+                answer['limits']['text'] = false_claim
+            yield json.dumps(answer)
+
+        with patch.object(guided, 'stream_model', side_effect=model):
+            guide = self.run_guide()
+            reopened = self.run_guide()
+        for result in (guide, reopened):
+            self.assertEqual(result['mode'], 'model', result['model'])
+            section = next(s for s in result['sections'] if s['role']=='limits')
+            self.assertNotIn(false_claim, section['text'])
+            self.assertIn(scope, section['text'])
+            self.assertEqual([c['quote'] for c in section['citations']], [scope])
+
+    def test_citations_and_follow_on_questions_show_only_the_assigned_result_window_on_reopen(self):
+        original = b'Compared with a BM25 baseline, reranking raises recall from 60% to 71% on CoralBench.'
+        html = HTML.replace(original, original + b' A separate caching test under load reduces latency to 99 ms.')
+        _, self.version_id, _ = self.store.upsert_parsed_entry(parse_arxiv_html(html, SOURCE))
+        self.enable_schema()
+        assigned = []
+
+        def model(_config, messages, **_kw):
+            assigned.append(json.loads(messages[-1]['content'])['tasks']['evidence']['quote'])
+            yield json.dumps(self.structured_answer(messages))
+
+        with patch.object(guided, 'stream_model', side_effect=model):
+            result = self.run_guide()
+            restored = self.run_guide()
+        self.assertEqual(assigned, [original.decode()])
+        for guide in (result, restored):
+            self.assertEqual(guide['mode'], 'model', guide['model'])
+            for rows in (guide['sections'], guide['chips']):
+                cite = next(row for row in rows if row['role']=='evidence')['citations'][0]
+                self.assertEqual(cite['quote'], original.decode())
+                self.assertEqual(cite['anchor'], 'measure')
+
     def test_main_result_keeps_its_dataset_and_numeric_table_rows_win_budget(self):
         self.remember_visuals()
         with patch.object(guided, 'stream_model', side_effect=self.transport) as send:
@@ -513,6 +559,44 @@ class GuidedRoomTests(unittest.TestCase):
         self.assertEqual(result['mode'], 'model', result['model'])
         evidence = next(section for section in result['sections'] if section['role'] == 'evidence')
         self.assertIn('71%71', evidence['citations'][0]['quote'])
+
+    def guide_for_reported_score(self, original, report):
+        old = b'Compared with a BM25 baseline, reranking raises recall from 60% to 71% on CoralBench.'
+        html = HTML.replace(old, original.encode())
+        _, self.version_id, _ = self.store.upsert_parsed_entry(parse_arxiv_html(html, SOURCE))
+        self.enable_schema()
+
+        def model(_config, messages, **_kwargs):
+            task = json.loads(messages[-1]['content'])['tasks']['evidence']
+            self.assertEqual(task['quote'], original)
+            rows = self.structured_answer(messages)
+            rows['evidence']['text'] = report
+            yield json.dumps(rows)
+
+        with patch.object(guided, 'stream_model', side_effect=model):
+            return self.run_guide(retry=True)
+
+    def test_terminal_period_preserves_reported_decimal_and_integer_scores(self):
+        for end in ('0.47', '47'):
+            with self.subTest(end=end):
+                original = f'The measured score rises from 0.13 to {end}.'
+                report = f'在該實驗條件下，分數從 0.13 升至 {end}。'
+                guide = self.guide_for_reported_score(original, report)
+                self.assertEqual(guide['mode'], 'model', guide['model'])
+                self.assertEqual(guide['model']['attempts'], 1)
+                section = next(s for s in guide['sections'] if s['role']=='evidence')
+                self.assertEqual(section['text'], report)
+                self.assertEqual(section['citations'][0]['quote'], original)
+
+    def test_identifier_and_address_components_do_not_authorize_an_unreported_score(self):
+        original = ('With FP32 and build v2.9.7 on 192.0.2.12 using the protocol in Sect. 42, the measured score rises '
+                    'from 0.13 to 0.47.')
+        for unseen in ('32', '2.9', '7', '12', '42', '0.48'):
+            with self.subTest(unseen=unseen):
+                guide = self.guide_for_reported_score(original, f'在該實驗條件下，分數從 0.13 升至 {unseen}。')
+                self.assertEqual(guide['mode'], 'local_source')
+                self.assertEqual(guide['model']['reason'], 'invalid_citation')
+                self.assertEqual(guide['model']['attempt_timings'][0]['rejected_roles'], {'evidence':'invalid_citation'})
 
     def test_metric_from_one_model_is_not_attributed_to_a_different_named_model(self):
         html = HTML.replace(b'<h2 id="limitations">', b'<p id="other-model">AltBackbone serves as an independent benchmark for sparse inputs.</p><h2 id="limitations">')

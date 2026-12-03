@@ -5,6 +5,8 @@ import re
 from time import monotonic, time
 
 from . import sources
+from .comparison_attribution import checked_comparison
+from .followup_measurements import checked_measurement, requested_measurements
 from .lessons import identifier
 from .metric_notation import display_section
 from .model_stream import FOLLOWUP_KINDS as _KINDS
@@ -74,6 +76,12 @@ class _RunError(Exception):
         self.reason = reason
 
 
+def _reader_section(section, requested):
+    if section.get('attribution', {}).get('presentation') != 'source_excerpt':
+        section = checked_comparison(section)
+    return checked_measurement(section, requested)
+
+
 def _record(row):
     if row is None:
         return None
@@ -81,6 +89,9 @@ def _record(row):
     del record['lease_until']
     record['version_id'] = str(record['version_id'])
     record['sections'] = json.loads(record.pop('sections_json'))
+    if record['mode'] == 'model':
+        requested = requested_measurements(record['question'])
+        record['sections'] = [_reader_section(section, requested) for section in record['sections']]
     record['timing'] = json.loads(record.pop('timing_json', '{}'))
     return record
 
@@ -181,7 +192,7 @@ def _model_sections(config, question, catalog, started, timing):
             close()
 
 
-def _checked(raw, index, catalog, check_section):
+def _checked(raw, index, catalog, check_section, requested=()):
     if (index >= len(_KINDS) or not isinstance(raw, dict) or set(raw) != {'kind', 'text', 'ids'}
             or raw['kind'] != _KINDS[index] or not isinstance(raw['text'], str)
             or not isinstance(raw['ids'], list)):
@@ -190,6 +201,8 @@ def _checked(raw, index, catalog, check_section):
             or len(raw['ids']) != len(set(raw['ids']))):
         raise _RunError('invalid_citation')
     try:
+        if requested:
+            return check_section(raw, catalog, requested_measurements=requested)
         return check_section(raw, catalog)
     except ValueError:
         # The checker owns the precise syntax and normalization of missing text.
@@ -423,8 +436,11 @@ class Followups:
                     else iter(local_sections(public_item, fixed_version, question, anchor, catalog))
                 )
                 try:
+                    requested = requested_measurements(question) if mode == 'model' else ()
                     for index, raw in enumerate(raw_sections):
-                        section = _checked(raw, index, catalog, check_section)
+                        section = _checked(raw, index, catalog, check_section, requested)
+                        if mode == 'model':
+                            section = _reader_section(section, requested)
                         sections.append(section)
                         if mode == 'model' and index == 0:
                             timing['first_section_ms'] = round((monotonic() - started) * 1000, 2)

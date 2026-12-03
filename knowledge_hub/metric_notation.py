@@ -1,6 +1,12 @@
 """Display a small set of equation symbols used in measured results."""
+from decimal import Decimal
 import re
 import unicodedata
+
+
+# A final full stop is punctuation. An additional dotted token is part of a version,
+# address or identifier, so none of its components can supply a measurement.
+_STANDALONE_NUMBER = re.compile(r'(?<![A-Za-z0-9_.])[+−-]?\d+(?:,\d{3})*(?:\.\d+)?(?![A-Za-z0-9_]|\.[A-Za-z0-9_.])')
 
 
 UNIT_PATTERN = (
@@ -14,6 +20,10 @@ _TEX_PLAIN = {'times': '×', 'cdot': '·', 'rightarrow': '→', 'to': '→', 'pm
               'leq': '≤', 'geq': '≥', '%': '%', ',': ' ', ';': ' ', '!': '', ' ': ' '}
 _TEX_INLINE = re.compile(r'(?<![\\$])\$([^$\n]{1,160})\$(?!\$)|\\\(([^\n]{1,160}?)\\\)')
 _NUMERIC_MATH = re.compile(rf'(?=.*\d)(?>[\d\s.,+\-−–—%×·→±≤≥=^/()]|{UNIT_PATTERN})+', re.I)
+
+
+def standalone_numbers(text):
+    return {Decimal(raw.replace(',', '').replace('−','-')) for raw in _STANDALONE_NUMBER.findall(text)}
 
 
 def plain_math(text):
@@ -34,7 +44,7 @@ _GREEK_MATH = re.compile(
     r'[\u0370-\u03ff]\d*(?:\s*[<>=≤≥≈±]\s*[-+−]?\d+(?:\.\d+)?%?)?'
 )
 _VARIABLE_MATH = re.compile(r'[A-Za-z0-9_α-ωΑ-Ω\s.+×·÷/()=≤≥<>−-]+')
-_TEXT_VARIABLE = re.compile(r'\\(?:mathrm|text)\{([A-Za-z][A-Za-z ]{0,24})\}')
+_TEXT_VARIABLE = re.compile(r'\\(?:mathrm|text|mathcal|mathbf|mathbb)\{([A-Za-z][A-Za-z ]{0,24})\}')
 _VARIABLE_INDEX = re.compile(r'([A-Za-z])_(?:\{([A-Za-z0-9]+)\}|([A-Za-z0-9]+))')
 _SUBSCRIPT = str.maketrans('0123456789aehijklmnoprstuvx', '₀₁₂₃₄₅₆₇₈₉ₐₑₕᵢⱼₖₗₘₙₒₚᵣₛₜᵤᵥₓ')
 
@@ -78,4 +88,6 @@ def contains_displayed(text, selected):
 
 def display_section(section):
     """Project generated prose while preserving citation objects and identifiers."""
+    if section.get('attribution', {}).get('presentation') == 'source_excerpt':
+        return section
     return {**section, 'text': plain_metric(section['text'])}

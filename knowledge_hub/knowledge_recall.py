@@ -63,7 +63,7 @@ _ALIASES = {
     '跨語言檢索': ('cross lingual retrieval', 'cross language retrieval', '多語檢索'),
     '少樣本學習': ('few shot learning', 'few shot'),
     '零樣本分類': ('zero shot classification', 'zero shot prediction'),
-    '零樣本設定': ('zero shot', '零樣本檢索', '零樣本泛化', '零樣本轉移', '零樣本分類'),
+    '零樣本設定': ('zero shot', '零樣本', '零樣本檢索', '零樣本泛化', '零樣本轉移', '零樣本分類'),
     '多語設定': ('multilingual', 'multiple languages', '多語評測', '多語模型', '多語檢索評測'),
     '面向情感分析': ('aspect based sentiment analysis', 'absa', '方面情感分析'),
     '對比學習': ('contrastive learning', 'contrastive pretraining'),
@@ -87,6 +87,7 @@ _ALIASES = {
 
 # Broad but real domains provide useful background at a lower priority than a mechanism.
 _BACKGROUND_TERMS = {'視覺語言模型', '視覺語言表示', '多語設定', '零樣本設定'}
+_PRIVATE_KINDS = {'question', 'understanding', 'note'}
 _KIND_WEIGHT = {'question': 1.16, 'understanding': 1.15, 'note': 1.10, 'read': 1.01, 'starter': 1.06}
 
 
@@ -103,6 +104,7 @@ def _phrase(phrases):
 
 
 _PHRASES = {label: _phrase((label, *aliases)) for label, aliases in _ALIASES.items()}
+_ALIAS_LABEL = {_normalize(alias):label for label, aliases in _ALIASES.items() for alias in aliases}
 
 
 def _terms(text, tags, aliases):
@@ -156,6 +158,7 @@ class _Candidate:
     fields: tuple
     snippets: tuple
     evidence_hrefs: tuple = ()
+    record_order: int = 0
 
 
 def _library_candidates(conn, focal_id, focal_identities):
@@ -235,8 +238,7 @@ WITH saved(item_id,version_id,anchor,text,kind,stamp,record_order) AS (
         CASE WHEN n.text LIKE '#盲點/待查%' THEN 'question' ELSE 'note' END,n.created_at,1
       FROM notes n WHERE NOT EXISTS (SELECT 1 FROM capture_records c WHERE c.note_id=n.id)
     UNION ALL
-    SELECT item_id,version_id,'capture-'||id,CASE WHEN kind='tag' THEN
-                 COALESCE(NULLIF(trim(comment),''),quote) ELSE text END,
+    SELECT item_id,version_id,'capture-'||id,CASE WHEN kind='tag' THEN comment ELSE text END,
            CASE WHEN tag='#盲點/待查' OR kind='missing' THEN 'question'
                 WHEN kind='understanding' THEN 'understanding' ELSE 'note' END,updated_at,4
       FROM capture_records WHERE state='saved'
@@ -270,7 +272,7 @@ def _private_candidates(conn, focal_id):
         if body:
             yield _Candidate(row['kind'], row['title'], reading_url(row['item_id'], row['version_id'], row['anchor']),
                              _publication_key(row['key'], row['source_url'], row['title']) | {('item', row['item_id'])},
-                             ((body, 4),), (body,))
+                             ((body, 4),), (body,), record_order=row['record_order'])
 
 
 def _related_terms(left, right):
@@ -359,7 +361,25 @@ def _reason(kind, match, title_focus, excerpt, shared_domains):
     return f'{lead}，可對照{location}裡的「{match}」。'
 
 
-def recommend(store, item, version):
+def _echo(match, passages, excerpt, old_label='舊紀錄'):
+    """Show what the shared concept does on each side, only where the records say so."""
+    match = _ALIAS_LABEL.get(_normalize(match), match)
+    pattern = _PHRASES.get(match) or _phrase((match,))
+    focal = next((p for p in passages if pattern.search(_normalize(p))), '')
+    if not focal or not excerpt:
+        return ''
+    # Prefer the clause containing the shared concept. Keep verbatim terminology
+    # and ellipses rather than completing a partial quotation from memory.
+    def clause(text, limit):
+        if len(text) <= limit:
+            return text.strip('「」。. ')
+        pieces = re.split(r'[，；。]|(?<=\w),\s+(?=but |whereas |while )', text)
+        chosen = next((p.strip() for p in pieces if pattern.search(_normalize(p))), text)
+        return _window(chosen.strip('「」。. '), match, limit)
+    return f'由「{match}」接上。本篇原文「{clause(focal, 116)}」。{old_label}「{clause(excerpt, 106)}」。'
+
+
+def recommend(store, item, version, *, brief=None):
     """Return at most four distinct recommendations using only local records."""
     title = version.get('title') or item['title']
     identities = _publication_key(item['key'], version.get('source_url', ''), title) | {('item', item['id'])}
@@ -376,20 +396,33 @@ def recommend(store, item, version):
             tags.add(label)
     focal_tags.extend(explicit)
     primary, methods = subject_blocks(version.get('blocks', []))
-    focus = _weights(((title, 5), (' '.join(focal_tags), 4),
-                      *((passage, 3) for _, text in (*primary, *methods)
-                        for passage in stated_passages(text))), tags)
+    focal_passages = [(anchor, passage) for anchor, text in (*primary, *methods)
+                      for passage in stated_passages(text)]
+    focus = _weights(((title, 5), (' '.join(focal_tags), 4), *((p, 3) for _, p in focal_passages)), tags)
     focus_domains = related_domains(title, (text for _, text in (*primary, *methods)))
-    # Ranking only compares terms on both sides. Keep all possible matches
-    # while skipping catalogue aliases absent from the current article.
+    # Count each private text once. Saving a question through multiple entry points
+    # must neither lower the relevance of its terms nor create a second match.
+    seen_private = set()
+    profiles = []
     shared_tags = tags & focus.keys()
     shared_aliases = tuple((label, pattern) for label, pattern in _PHRASES.items() if label in focus)
-    profiles = [(candidate, _weights(candidate.fields, shared_tags, shared_aliases)) for candidate in candidates
-                if not candidate.identities.intersection(identities)]
+    for candidate in sorted(candidates, key=lambda row: -row.record_order):
+        if candidate.identities.intersection(identities):
+            continue
+        if candidate.kind in _PRIVATE_KINDS:
+            key = (candidate.kind, _normalize(candidate.snippets[0]))
+            if key in seen_private:
+                continue
+            seen_private.add(key)
+        profiles.append((candidate, _weights(candidate.fields, shared_tags, shared_aliases)))
     counts = Counter(label for _, terms in profiles for label in terms.keys() & focus.keys())
     ranked = []
     for candidate, profile in profiles:
         matches = _matches(focus, profile, counts, tags)
+        private = candidate.kind in _PRIVATE_KINDS
+        if private:
+            # Sharing the name of a broad model family does not link two uses.
+            matches = [(weight, label) for weight, label in matches if label not in _BACKGROUND_TERMS]
         score = sum(weight for weight, _ in matches)
         if score < 4:
             continue
@@ -402,16 +435,40 @@ def recommend(store, item, version):
     title_terms = [(label, hit.end() - hit.start()) for label, pattern in _PHRASES.items()
                    if (hit := pattern.search(normalized_title))]
     title_focus = [label for label, _ in sorted(title_terms, key=lambda row: (-row[1], row[0]))]
-    recommended = []
-    for _, candidate, match, shared_domains in sorted(ranked, key=lambda row: (-row[0], row[1].title.casefold(), row[1].href)):
-        if candidate.identities.intersection(identities):
-            continue
-        identities.update(candidate.identities)
+    recommended, public_ids, matched_private, private_ids = [], set(), set(), set()
+    # A matching saved record is the more specific destination than a source card
+    # for the same paper. Distinct questions and understandings can coexist.
+    for _, candidate, _, _ in ranked:
+        if candidate.kind in _PRIVATE_KINDS:
+            private_ids.update(candidate.identities)
+    old_labels = {'question': '你先前留下的問題', 'understanding': '你先前保存的理解', 'note': '你先前保存的筆記',
+                  'read': '舊文原文', 'source': '來源卡', 'starter': '先備教材'}
+    for _, candidate, match, shared_domains in sorted(
+            ranked, key=lambda row: (-row[0], -row[1].record_order, row[1].title.casefold(), row[1].href)):
         excerpt, index = _excerpt(candidate.snippets, match)
+        if candidate.kind in _PRIVATE_KINDS:
+            key = (candidate.kind, _normalize(excerpt))
+            if key in matched_private:
+                continue
+            matched_private.add(key)
+        else:
+            if candidate.identities.intersection(public_ids | private_ids):
+                continue
+            public_ids.update(candidate.identities)
         href = candidate.evidence_hrefs[index] if candidate.evidence_hrefs else candidate.href
-        recommended.append({'kind': candidate.kind, 'title': candidate.title, 'href': href,
-                            'reason': _reason(candidate.kind, match, title_focus, excerpt, shared_domains),
-                            'excerpt': excerpt})
+        pattern = _PHRASES.get(match) or _phrase((match,))
+        focal_anchor, focal_passage = next(
+            ((anchor, passage) for anchor, passage in focal_passages if pattern.search(_normalize(passage))), ('', ''))
+        # Catalogue subject tags explain why a card was found. They are not author quotes.
+        evidence = candidate.snippets[0] if candidate.kind in ('source', 'starter') and index >= 2 else ''
+        row = {'kind': candidate.kind, 'title': candidate.title, 'href': href,
+               'reason': _reason(candidate.kind, match, title_focus, excerpt, shared_domains),
+               'concept': match, 'echo': _echo(match, (focal_passage,), evidence or excerpt, old_labels[candidate.kind]),
+               'excerpt': excerpt}
+        if SAFE_ANCHOR_RE.fullmatch(focal_anchor):
+            row.update(focal_href=reading_url(item['id'], version['id'], focal_anchor),
+                       focal_excerpt=_window(focal_passage, match, 180))
+        recommended.append(row)
         if len(recommended) == 4:
             break
     return recommended

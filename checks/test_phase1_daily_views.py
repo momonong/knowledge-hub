@@ -43,20 +43,31 @@ class Tags(HTMLParser):
 
 class DailyCardTest(unittest.TestCase):
     def render(self, value=None):
-        return story(candidate() if value is None else value, 0, 'csrf-test', '2026-11-21')
+        return story(candidate() if value is None else value, 'csrf-test', '2026-11-21')
 
     def test_l1_is_visible_and_l2_is_server_rendered_inside_native_disclosure(self):
-        markup = self.render()
+        value = candidate()
+        value['related_knowledge'] = {
+            'kind': 'starter', 'title': 'PagedAttention',
+            'reason': '兩篇都在管理 KV cache，這篇以租戶為界，舊教材以區塊為界。',
+            'href': '/library/paged-attention', 'excerpt': '',
+        }
+        markup = self.render(value)
         before, details = markup.split('<details', 1)
         self.assertIn('根據租戶分割快取。', before)
         self.assertIn('推論與系統', before)
         self.assertIn('v2 · 僅有摘要', before)
         self.assertIn('在請求入場時回收區塊。', before)
-        self.assertEqual(markup.count('可追蹤多租戶推論的資源管理。'), 1)
+        self.assertIn('現階段僅支援單張 GPU。', before)
+        self.assertIn('PagedAttention', before)
+        self.assertIn('舊教材以區塊為界', before)
+        self.assertNotIn('name="choice"', before)
         self.assertIn('展開 1 分鐘速讀', details)
         l2, _ = details.split('</details>', 1)
         self.assertNotIn('在請求入場時回收區塊。', l2)
-        for text in candidate()['brief']['l2'].values():
+        for key, text in candidate()['brief']['l2'].items():
+            if key == 'limits':
+                continue
             self.assertIn(text, l2)
             self.assertNotIn(text, before)
         tags = Tags(markup)

@@ -393,7 +393,7 @@ def make_public_domain_cache():
     return lru_cache(maxsize=32)(_domains_json)
 
 
-def classify_cached_picks(store, picks, public_domains=None):
+def classify_cached_picks(store, picks, public_domains=None, *, with_related=False):
     """Resolve domain evidence against the fixed edition shown on each cached card."""
     version_ids = [pick['version']['id'] for pick in picks]
     if not version_ids:
@@ -401,13 +401,13 @@ def classify_cached_picks(store, picks, public_domains=None):
     placeholders = ','.join('?' for _ in version_ids)
     with store._connect() as db:
         sources = {str(row['id']): row for row in db.execute(
-            f"""SELECT v.id,v.item_id,v.scope,i.key,i.source_name,t.title,v.blocks_json
+            f"""SELECT v.id,v.item_id,v.scope,v.source_url,i.key,i.source_name,t.title,v.blocks_json
                   FROM item_versions v JOIN items i ON i.id=v.item_id
                   JOIN version_titles t ON t.version_id=v.id WHERE v.id IN ({placeholders})""", version_ids)}
     result = []
     for pick in picks:
         source = sources.get(str(pick['version']['id']))
-        domains = {}
+        domains, related = {}, None
         if source and source['item_id'] == pick['item']['id']:
             raw = source['blocks_json']
             analyze = _domains_json
@@ -415,7 +415,19 @@ def classify_cached_picks(store, picks, public_domains=None):
                     source['source_name'], source['key'], source['scope'], raw):
                 analyze = public_domains
             domains = dict(analyze(source['title'], raw))
-        result.append({**pick, 'domains': domains})
+            if with_related and pick.get('choice') != 'skip':
+                from .briefs import with_source_intro
+                from .knowledge_recall import recommend
+                from .reader_views import primary_echo
+
+                item = {'id':source['item_id'], 'key':source['key'], 'title':source['title']}
+                version = {'id':str(source['id']), 'title':source['title'], 'scope':source['scope'], 'source_url':source['source_url'],
+                           'blocks':json.loads(raw)}
+                brief = with_source_intro(pick.get('brief') or {}, {'item':item, 'version':version})
+                pick = {**pick,'brief':brief}
+                matches = recommend(store, item, version, brief=brief)
+                related = primary_echo(matches)
+        result.append({**pick, 'domains': domains, 'related_knowledge': related})
     return result
 
 

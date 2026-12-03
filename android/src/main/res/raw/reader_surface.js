@@ -1,11 +1,16 @@
-(function (expectedOrigin, stylesheet) {
+(function (expectedOrigin, stylesheet, pathPrefix = '/knowledge') {
     if (window.top !== window || location.origin !== expectedOrigin ||
-        !/^\/knowledge(?:\/|$)/.test(location.pathname)) return;
+        !(location.pathname === pathPrefix || location.pathname.startsWith(pathPrefix + '/'))) return;
 
     function prepareSurface() {
         const main = document.querySelector('main.workspace') ||
-            (/^\/knowledge\/library(?:\/|$)/.test(location.pathname) && document.querySelector('main.container'));
+            (/^\/library(?:\/|$)/.test(location.pathname.slice(pathPrefix.length)) && document.querySelector('main.container'));
         if (!main || document.documentElement.hasAttribute('data-kh-mobile')) return;
+        // The USB service serves the reader directly, without the hosted HTML transformer.
+        if (!pathPrefix) {
+            document.documentElement.setAttribute('data-native-reader', '');
+            document.documentElement.setAttribute('data-kh-mvp', '');
+        }
         document.documentElement.setAttribute('data-kh-mobile', '');
         const style = document.createElement('style');
         style.textContent = stylesheet;
@@ -127,7 +132,8 @@
             const title = row.querySelector('h2 a[href], h3 a[href]');
             if (!title) return;
             const url = new URL(title.href);
-            if (url.origin !== expectedOrigin || !/^\/knowledge\/items\/[1-9]\d{0,18}$/.test(url.pathname) ||
+            if (url.origin !== expectedOrigin || !url.pathname.startsWith(pathPrefix + '/') ||
+                !/^\/items\/[1-9]\d{0,18}$/.test(url.pathname.slice(pathPrefix.length)) ||
                 !/^\?version=[1-9]\d{0,18}$/.test(url.search) || url.hash) return;
             const link = target.closest('a');
             if (link && (link.href !== title.href || link.hasAttribute('download') ||

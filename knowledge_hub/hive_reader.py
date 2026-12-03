@@ -2,6 +2,7 @@
 import re
 
 from .hive_guide import GUIDE
+from .sources import fetch_response_limit
 
 PAPER_KEY = 'arxiv:2611.12872'
 PAPER = 'https://arxiv.org/html/2611.12872v1'
@@ -60,11 +61,12 @@ def local_figure(root, url):
         name = url[len(PAPER) + 1:]
     else:
         return None
+    limit = fetch_response_limit(url)
     try:
         with (root/'figures'/name).open('rb') as stream:
-            data = stream.read(2 * 1024 * 1024 + 1)
+            data = stream.read(limit + 1)
     except FileNotFoundError:
         return None
-    if not data or len(data) > 2 * 1024 * 1024:
+    if not data or len(data) > limit:
         raise ValueError('Invalid installed paper asset size')
     return data

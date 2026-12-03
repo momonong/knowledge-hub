@@ -36,14 +36,27 @@ class VisualEvidenceTest(unittest.TestCase):
         self.assertEqual(table['references'][0]['anchor'], 'p1')
         self.assertIn('same dataset', table['references'][0]['text'])
 
+    def test_publisher_image_urls_keep_their_article_edition(self):
+        from knowledge_hub.visuals import image_url
+
+        self.assertEqual(image_url(PAPER, 'figs/plot.png'), PAPER + '/figs/plot.png')
+        for supplied in (
+            PAPER[:-1] + '2/figs/plot.png', '2601.01234v2/figs/plot.png',
+            'https://arxiv.org.example/html/2601.01234v1/figs/plot.png',
+            'figs/plot.png?download=1', 'figs/plot.png?', 'figs/plot.png#',
+        ):
+            with self.subTest(supplied=supplied):
+                self.assertIsNone(image_url(PAPER, supplied))
+
     def test_protected_article_link_and_asset_stay_on_fixed_version(self):
         with tempfile.TemporaryDirectory() as tmp:
             db=Path(tmp)/'knowledge.sqlite3'
             item,version,_=KnowledgeStore(db).upsert_parsed_entry(parse_arxiv_html(HTML,PAPER))
             calls=[]
+            large_png = PNG + b'x' * (3 * 1024 * 1024)
             def fetch(url):
                 calls.append(url)
-                return {PAPER:HTML,PAPER+'/ranking.png':PNG}[url]
+                return {PAPER:HTML,PAPER+'/ranking.png':large_png}[url]
             base=create_app(db,fetch=fetch)
             allow=True
             app=MountedApplication(base,origin='https://momonong.me',prefix='/knowledge',authorize=lambda env:allow)
@@ -68,8 +81,14 @@ class VisualEvidenceTest(unittest.TestCase):
             self.assertIn(b'S2.T1',body)
             self.assertNotIn(b'example.org',body)
             result,data=get(path+'/visuals/0/0')
-            self.assertEqual((result['status'],result['headers']['Content-Type'],data),(200,'image/png',PNG))
+            self.assertEqual((result['status'],result['headers']['Content-Type']), (200, 'image/png'))
+            self.assertTrue(data == large_png, 'Allowed original image bytes are returned')
             self.assertEqual(calls,[PAPER,PAPER+'/ranking.png'])
+            app = MountedApplication(create_app(db, cached_only=True), origin='https://momonong.me',
+                                     prefix='/knowledge', authorize=lambda env: True)
+            result, data = get(path+'/visuals/0/0')
+            self.assertEqual(result['status'], 200)
+            self.assertTrue(data == large_png, 'The same original survives a cache-only restart')
 
 
 if __name__ == '__main__': unittest.main()

@@ -1,6 +1,6 @@
-(function (expectedOrigin) {
+(function (expectedOrigin, pathPrefix = '/knowledge') {
     if (window.top !== window || location.origin !== expectedOrigin ||
-        !(location.pathname === '/knowledge' || location.pathname.startsWith('/knowledge/'))) return;
+        !(location.pathname === pathPrefix || location.pathname.startsWith(pathPrefix + '/'))) return;
 
     function useAppHeader() {
         const reader = document.querySelector('body > header.app-header');

@@ -1,9 +1,9 @@
-(function (destination, expectedOrigin, returnInHistory) {
+(function (destination, expectedOrigin, returnInHistory, pathPrefix = '/knowledge') {
     if (location.origin !== expectedOrigin ||
-        !['/knowledge/', '/knowledge/reading', '/knowledge/library', '/knowledge/manage'].some(function (path) {
-            return destination === expectedOrigin + path;
+        !['/', '/reading', '/library', '/manage'].some(function (path) {
+            return destination === expectedOrigin + pathPrefix + path;
         }) ||
-        !(location.pathname === '/knowledge' || location.pathname.startsWith('/knowledge/'))) {
+        !(location.pathname === pathPrefix || location.pathname.startsWith(pathPrefix + '/'))) {
         return false;
     }
     if (location.href.split('#')[0] === destination) return true;

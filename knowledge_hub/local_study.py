@@ -35,7 +35,8 @@ def question_ref(origin, prompt):
     return hashlib.sha256((origin+'\0'+prompt).encode()).hexdigest()
 
 
-_HEADING = re.compile(r'^(?:(\d+(?:\.\d+)*|[A-Z](?:\.\d+)*)\s+(.{2,140})|(?i:(Abstract|Introduction|Related Work|Conclusions?|Limitations|Methodology|Results)))$')
+_HEADING = re.compile(r'^(?:(?:Appendix\s+)?(\d+(?:\.\d+)*|[A-Z](?:\.\d+)*)[.:\s]\s*(.{2,140})|'
+                      r'(?i:(Abstract|Introduction|Related Work|Conclusions?|Limitations|Methodology|Results)))$')
 _SECTION_ROLES = (
     ('related', r'related work|prior work|literature review|background'),
     ('abstract', r'^abstract$'),

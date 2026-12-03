@@ -81,6 +81,21 @@ class PrivateReaderTest(unittest.TestCase):
         self.assertEqual(len(panel['steps']),3)
         self.assertEqual(b''.join(self.get('/visuals/0/0')[1]), b'\x89PNG\r\n\x1a\n')
 
+    def test_installed_original_image_uses_image_cap_and_keeps_html_limit(self):
+        from knowledge_hub.hive_reader import local_figure
+
+        image = b'\x89PNG\r\n\x1a\n' + b'x' * (3 * 1024 * 1024)
+        (self.media/'figures/hivemem.png').write_bytes(image)
+        response, data = self.get('/visuals/0/0')
+        self.assertEqual(response['status'], 200)
+        self.assertTrue(b''.join(data) == image, 'Installed original image bytes are returned')
+        (self.media/'figures/paper.html').write_bytes(b'x' * (2 * 1024 * 1024 + 1))
+        with self.assertRaisesRegex(ValueError, 'Invalid installed paper asset size'):
+            local_figure(self.media, PAPER)
+        (self.media/'figures/hivemem.png').write_bytes(b'x' * (8 * 1024 * 1024 + 1))
+        with self.assertRaisesRegex(ValueError, 'Invalid installed paper asset size'):
+            local_figure(self.media, PAPER + '/hivemem.png')
+
     def test_saved_time_and_figure_return_to_the_correct_version(self):
         from knowledge_hub.reading import ReadingState
         from knowledge_hub.study import StudyError

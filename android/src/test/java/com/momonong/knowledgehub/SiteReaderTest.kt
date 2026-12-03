@@ -195,9 +195,10 @@ class SiteReaderTest {
         compose.onNodeWithText("知識庫").performClick().assertIsNotSelected()
         compose.runOnIdle {
             assertEquals(home, shadowOf(web).lastLoadedUrl)
-            assertTrue(shadowOf(web).lastEvaluatedJavascript.endsWith(
-                "(${JSONObject.quote(reading)}, ${JSONObject.quote(SitePolicy.ORIGIN)})",
-            ))
+            assertEquals(
+                "(${JSONObject.quote(reading)}, ${JSONObject.quote(SitePolicy.ORIGIN)}, false, ${JSONObject.quote("/knowledge")})",
+                shadowOf(web).lastEvaluatedJavascript.substringAfterLast("})"),
+            )
             checkNotNull(shadowOf(web).lastEvaluatedJavascriptCallback).onReceiveValue("true")
             web.loadUrl(library)
             web.webViewClient.onPageStarted(web, library, null)
@@ -306,7 +307,7 @@ class SiteReaderTest {
         compose.onNodeWithText("管理").performClick()
         compose.runOnIdle {
             assertTrue(shadowOf(original).lastEvaluatedJavascript.endsWith(
-                "(${JSONObject.quote(SitePolicy.MANAGE)}, ${JSONObject.quote(SitePolicy.ORIGIN)})",
+                "(${JSONObject.quote(SitePolicy.MANAGE)}, ${JSONObject.quote(SitePolicy.ORIGIN)}, false, ${JSONObject.quote("/knowledge")})",
             ))
         }
     }

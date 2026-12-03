@@ -86,7 +86,10 @@ def _merge_visuals(panels, fallback):
         elif index is not None:
             pdf = fallback[index]
             result.append({**pdf, 'anchor':panel['anchor'] or pdf['anchor'], 'pdf_origin':_pdf_origin(pdf),
-                           'references':panel.get('references',[])})
+                           'publisher_anchor':panel.get('publisher_anchor', panel['anchor']),
+                           'references':panel.get('references', []),
+                           'group_anchor':panel.get('group_anchor', ''),
+                           'group_references':panel.get('group_references', [])})
         else:
             result.append({**panel,'incomplete':True,'reason':'pdf_panel_not_verified'})
     result.extend(panel for index, panel in enumerate(fallback) if index not in paired)
@@ -115,6 +118,7 @@ class ArticleEditions:
         self.fetch = fetch
         self.local_html = local_html
         self.root = store.db_path.parent / 'article-editions'
+        self.images = self.root / 'images'
         self._locks = tuple(Lock() for _ in range(16))
         self._disk_lock = Lock()
         self._pdf_slots = BoundedSemaphore(1)
@@ -153,7 +157,13 @@ class ArticleEditions:
                             current.append(panel)
                         continue
                     latest = current[index]
+                    if key and keys[index] and key != keys[index]:
+                        continue
                     origin = _pdf_origin(latest) or _pdf_origin(panel)
+                    if key and key == keys[index] and _needs_pdf(latest) and not _needs_pdf(panel):
+                        # A caption-only refresh can add a PDF match without losing the HTML artwork.
+                        latest = {**panel, 'references':latest.get('references') or panel.get('references', [])}
+                        current[index] = latest
                     if origin:
                         anchor = panel['anchor'] if latest['anchor'] == origin['anchor'] else latest['anchor']
                         current[index] = {**latest,'anchor':anchor,'pdf_origin':origin}
@@ -175,27 +185,27 @@ class ArticleEditions:
     def _cache_key(url):
         return hashlib.sha256(url.encode()).hexdigest()
 
-    def _raw(self, url):
+    def _raw(self, url, *, root=None):
         limit = fetch_response_limit(url)
         try:
-            with directory(self.root) as fd:
+            with directory(root or self.root) as fd:
                 return read_at(fd, self._cache_key(url), limit), True
         except FileNotFoundError:
             return self.fetch(url), False
 
-    def _cached_original(self, url):
+    def _cached_original(self, url, *, root=None):
         if not url:
             return False
         try:
-            with directory(self.root) as fd:
+            with directory(root or self.root) as fd:
                 info = os.stat(self._cache_key(url), dir_fd=fd, follow_symlinks=False)
                 return stat.S_ISREG(info.st_mode)
         except FileNotFoundError:
             return False
 
-    def _save(self, url, raw):
+    def _save(self, url, raw, *, root=None):
         key = self._cache_key(url)
-        with self._disk_lock, directory(self.root, create=True) as fd:
+        with self._disk_lock, directory(root or self.root, create=True) as fd:
             pending = '.tmp-' + os.urandom(12).hex()
             rawfd = os.open(pending, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600, dir_fd=fd)
             try:
@@ -220,6 +230,48 @@ class ArticleEditions:
                     os.unlink(name, dir_fd=fd)
                     total -= info.st_size
                     count -= 1
+
+    def image_cached(self, source, url):
+        return bool(visuals.image_url(source, url) == url and
+                    (self._cached_original(url, root=self.images) or self.local_html(url) is not None))
+
+    def image(self, source, url):
+        if visuals.image_url(source, url) != url:
+            raise EditionError('edition_mismatch')
+        with self._lock(url):
+            local = self.local_html(url)
+            data, cached = (local, True) if local is not None else self._raw(url, root=self.images)
+            mime = visuals.media_type(url, data)
+            if not cached:
+                self._save(url, data, root=self.images)
+            return data, mime
+
+    def warm_figures(self, item_id, version_id):
+        """Prepare representative original artwork during the existing daily prefetch."""
+        from .figure_reading import align
+        item = self.store.get_item(item_id)
+        version = self.store.select_version(item['versions'], str(version_id)) if item else None
+        if not version or version['scope'] not in ('full','partial'):
+            return
+        source = visuals.paper_url(item['key'], version['label'])
+        if not source:
+            return
+        pdf_url = pdf_evidence.pdf_source(item['key'], version['label'])
+        try:
+            manifest = self.remember_panels(version_id, self.visual_manifest(source, pdf_url))
+        except (ValueError, OSError):
+            return
+        by_anchor = {p['anchor']:p for p in manifest.get('panels', [])}
+        readings = align(item, version, manifest)
+        for role in ('method','results'):
+            url = next((by_anchor[r['anchor']]['images'][0] for r in readings if
+                        r['role'] == role and by_anchor[r['anchor']]['images']), None)
+            if url:
+                try:
+                    self.image(source, url)
+                except (ValueError, OSError):
+                    # Leave the publisher address eligible for another request from the reader.
+                    continue
 
     def _parse_html(self, source):
         local = self.local_html(source)
@@ -320,7 +372,7 @@ class ArticleEditions:
                 html_state = 'ready' if complete_panels and not html['truncated'] else 'incomplete'
             (_, manifest, _), reason = self._try_pdf(source, pdf_url, window)
             fallback = manifest['panels'] if manifest else []
-            if html and (fallback or any(not _needs_pdf(panel) for panel in html['panels'])):
+            if html:
                 return {**html,'state':'ready','html_state':html_state,'pdf_url':pdf_url,
                         'pdf_state':(manifest.get('reason') or 'ready') if manifest else reason,
                         'truncated':html['truncated'] or bool(manifest and manifest['truncated']),
@@ -331,7 +383,9 @@ class ArticleEditions:
                     'pdf_url':pdf_url, 'html_state':html_state, 'panels':[]}
 
     def render_page(self, source, pdf_url, page, manifest):
-        if not any(panel.get('representation') == 'pdf_page' and panel.get('page_number') == page
+        if not any((panel.get('representation') == 'pdf_page' and panel.get('page_number') == page)
+                   or (panel.get('pdf_origin', {}).get('page_number') == page and
+                       panel['pdf_origin'].get('page_url') == f'{pdf_url}#page={page}')
                    for panel in manifest['panels']):
             raise EditionError('page_not_in_manifest')
         with self._lock(source):

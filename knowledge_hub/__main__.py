@@ -86,6 +86,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--brief-model', choices=('primary','fallback','local'), default=os.environ.get('KH_BRIEF_MODEL'),
                         help='每日簡報預設沿用已配置的 primary，可另指定 fallback 或 local')
     parser.add_argument('--refresh-once', action='store_true', help='立即更新指定資料庫並列出今天已快取的精選，然後結束')
+    parser.add_argument('--cached-only', action='store_true', help='在本機驗收庫閱讀既有簡報與原文，不啟動排程或呼叫外部服務')
     parser.add_argument('--quiet', action='store_true', help='不記錄含搜尋與閱讀資訊的 HTTP access log')
     return parser
 
@@ -103,6 +104,8 @@ def main(argv: list[str] | None = None) -> int:
 
     db_path = Path(args.db).expanduser().resolve()
     broker_args = (args.broker_base_url, args.broker_token_file, args.broker_provider, args.broker_model)
+    if args.cached_only and (args.refresh_once or any(hosted_args) or any(broker_args) or args.enable_study):
+        parser.error('--cached-only 只供本機驗收，不能搭配部署、更新或 Broker 選項。')
     connection_provider = None
     study_provider = None
     study_args = (args.study_max_input_bytes,args.study_max_output_tokens,args.study_max_operations,args.study_session_id)
@@ -151,6 +154,8 @@ def main(argv: list[str] | None = None) -> int:
             except ModelStreamError:
                 parser.error(f'{role} 模型設定無效。')
     brief_generator = None
+    if args.cached_only and (routes or args.brief_model not in (None, 'local')):
+        parser.error('--cached-only 使用本機原文及既有快取，請移除模型路由設定。')
     brief_route = args.brief_model or ('primary' if 'primary' in routes else 'local')
     if brief_route != 'local':
         if brief_route not in routes:
@@ -159,7 +164,8 @@ def main(argv: list[str] | None = None) -> int:
         from .model_stream import stream_model
         brief_generator = model_generator(routes[brief_route], stream_model)
     app = create_app(db_path, connection_provider=connection_provider, study_provider=study_provider,
-                     public_projects=True, model_routes=routes, brief_generator=brief_generator)
+                     public_projects=not args.cached_only, model_routes=routes, brief_generator=brief_generator,
+                     cached_only=args.cached_only)
     if args.refresh_once:
         from .daily import DailyRefresh
         from .store import KnowledgeStore
@@ -186,7 +192,8 @@ def main(argv: list[str] | None = None) -> int:
 
     options = {'handler_class': PrivateRequestHandler} if args.quiet else {}
     with make_server(BIND_HOST, args.port, app, server_class=ReadingServer, **options) as httpd:
-        refresh_worker.start()
+        if not args.cached_only:
+            refresh_worker.start()
         print(
             f"Knowledge Hub listening on http://{BIND_HOST}:{args.port} (db: {db_path})",
             file=sys.stderr,

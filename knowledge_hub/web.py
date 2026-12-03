@@ -8,7 +8,7 @@ import json
 import re
 import secrets
 from collections import Counter
-from functools import lru_cache
+from datetime import date
 from threading import BoundedSemaphore
 from pathlib import Path
 from typing import Callable
@@ -24,7 +24,7 @@ from .sources import (
 )
 from .store import KnowledgeStore
 from .library import KnowledgeLibrary
-from . import article_media, discovery, hive_reader, library_views, local_study, visuals
+from . import article_media, discovery, figure_reading, hive_reader, library_views, local_study, visuals
 from . import pdf_evidence
 from .editions import ArticleEditions, failure_code
 from . import qa, lessons, connections, connection_views, teaching, learning, study, study_views, reading, reader_views, daily
@@ -553,11 +553,13 @@ def create_app(
     db_path: str | Path, *, fetch: Callable[[str], bytes] | None = None,
     answer_provider: Callable[[dict], dict] | None = None,
     connection_provider=None, study_provider=None, project_root=None, public_projects=False, article_media_root=None,
-    brief_generator=None, model_routes=None
+    brief_generator=None, model_routes=None, cached_only=False
 ) -> Callable:
     """Create and return the Knowledge Hub WSGI application."""
     from .followup import Followups
     from .captures import CaptureStore
+    if cached_only and (answer_provider or connection_provider or study_provider or brief_generator or model_routes):
+        raise ValueError('快取驗收模式只使用本機資料。')
     store = KnowledgeStore(db_path)
     followups = Followups(store, model_routes)
     captures = CaptureStore(store, followups)
@@ -573,6 +575,8 @@ def create_app(
     media_root = Path(article_media_root) if article_media_root is not None else Path(db_path).parent/'article-media'/'hive-mem-v1'
 
     def safe_fetch(url: str) -> bytes:
+        if cached_only:
+            raise OSError('本機快取驗收模式未連線取得來源。')
         limit = fetch_response_limit(url)
         data = raw_fetcher(url)
         if not isinstance(data, (bytes, bytearray)):
@@ -582,13 +586,6 @@ def create_app(
         return bytes(data)
 
     editions = ArticleEditions(store, safe_fetch, lambda source: hive_reader.local_figure(media_root, source))
-
-    @lru_cache(maxsize=12)
-    def visual_image(url):
-        data = hive_reader.local_figure(media_root, url)
-        if data is None:
-            data = safe_fetch(url)
-        return data, visuals.media_type(url, data)
 
     def _respond(
         start_response: Callable,
@@ -817,11 +814,14 @@ def create_app(
         context['followups'] = followups.history(item['id'], active_version['id'])
         context['captures'] = captures.list(item['id'], active_version['id'])
         context['model_routes'] = {role: bool(followups.routes.get(role)) for role in ('primary','fallback')}
+        context['edition_brief'] = daily_refresh.edition_brief(item['id'], active_version['id'])
+        context['figure_links'] = figure_reading.align(item, active_version, editions.saved_panels(active_version['id']),
+                                                      context['edition_brief'])
         if visuals.paper_url(item['key'], active_version['label']) == hive_reader.PAPER:
             context['hive_videos'] = all((media_root/name).is_file() for name in ('original.mp4', 'guided.mp4'))
         return reader_views.detail(item,active_version,context,study_service,reading_state,
                                    store.get_csrf_token(),_safe_href,error=study_error,form=study_form,local_reader=local_reader,
-                                   related_knowledge=recommend(store, item, active_version))
+                                   related_knowledge=recommend(store, item, active_version, brief=context['edition_brief']))
 
     def _serve_visuals(match, query, start_response):
         version_args = query.get('version', [])
@@ -845,19 +845,25 @@ def create_app(
             return _error_page(start_response, 503, 'Service Unavailable', '目前正在載入其他圖表，請稍後再試。')
         try:
             try:
-                evidence = editions.visual_manifest(source, pdf_url)
+                evidence = None if manifest_request else editions.saved_panels(version['id'])
+                if not evidence:
+                    evidence = editions.visual_manifest(source, pdf_url)
             except (OSError, ValueError):
                 return _error_page(start_response, 503, 'Service Unavailable', '目前正在處理其他 PDF，請稍後再試。')
             if manifest_request:
                 evidence = editions.remember_panels(version['id'], evidence)
-                result = {**evidence, 'panels': [
-                    {**panel, 'preview_url': f'/items/{item["id"]}/visuals/pdf/{panel["page_number"]}?version={version["id"]}'}
-                    if panel.get('representation') == 'pdf_page' else panel
-                    for panel in evidence['panels']
-                ]}
+                panels = []
+                for panel in evidence['panels']:
+                    assets = [("cached" if editions.image_cached(source, url) else
+                               "missing" if cached_only else "on_demand") for url in panel.get('images', ())]
+                    rendered = {**panel, 'asset_states':assets}
+                    if panel.get('representation') == 'pdf_page':
+                        rendered['preview_url'] = f'/items/{item["id"]}/visuals/pdf/{panel["page_number"]}?version={version["id"]}'
+                    panels.append(rendered)
+                brief = daily_refresh.edition_brief(item['id'], version['id'])
+                result = {**evidence, 'panels':panels, 'reading_links':figure_reading.align(item, version, evidence, brief)}
                 payload = json.dumps(result, ensure_ascii=False).encode('utf-8')
                 return _respond(start_response, '200 OK', payload, 'application/json; charset=utf-8')
-            evidence = editions.saved_panels(version['id']) or evidence
             headers = [('Cross-Origin-Resource-Policy', 'same-origin')]
             if page is not None:
                 try:
@@ -875,7 +881,7 @@ def create_app(
             except IndexError:
                 return _error_page(start_response, 404, 'Not Found', '找不到這張圖。')
             try:
-                data, mime = visual_image(url)
+                data, mime = editions.image(source, url)
             except (OSError, ValueError):
                 return _error_page(start_response, 502, 'Bad Gateway', '原圖暫時無法取得。')
             if mime == 'image/svg+xml':
@@ -1340,7 +1346,7 @@ def create_app(
             item_id=item_id, manual=manual, freshly_built=freshly_built)
         return daily_refresh.reconcile_health(day)
 
-    def refresh_daily_sources(*, prefetch=True, force=False):
+    def refresh_daily_sources(*, prefetch=True, force=False, observed=None):
         from . import briefs, feeds
         day = daily_refresh.day()
         freshly_built = set()
@@ -1376,13 +1382,16 @@ def create_app(
                 categories[category] += 1
             return picks
 
-        result = daily_refresh.run(collect, day=day, force=force)
+        result = daily_refresh.run(collect, day=day, force=force, observed=observed)
         # A fixed original is reusable for deep reading. It never holds the daily cards transaction open.
         if prefetch and result['state'] in ('completed', 'partial') and editions.claim_prefetch(day):
             for pick in daily_refresh.selection(day):
                 item, version = pick['item'], pick['version']
-                if item['key'].startswith('arxiv:') and version['scope'] == 'abstract':
-                    editions.acquire(item, version)
+                if item['key'].startswith('arxiv:'):
+                    version_id = version['id']
+                    if version['scope'] == 'abstract':
+                        version_id, _ = editions.acquire(item, version)
+                    editions.warm_figures(item['id'], version_id)
         if result['state'] in ('completed','partial'):
             return refresh_daily_briefs(day,manual=force,freshly_built=freshly_built) or result
         return result
@@ -1495,6 +1504,10 @@ def create_app(
                                       route=route,
                                       retry=query_params.get('retry') == ['1'])
                 guide['visuals_ready'] = bool(panels and panels.get('panels'))
+                if guide.get('visual') and panels:
+                    links = figure_reading.align(item, version, panels)
+                    placement = next((row['role'] for row in links if row['anchor'] == guide['visual']['anchor']), None)
+                    guide['visual'] = {**guide['visual'], 'placement':placement}
                 if query_params.get('view') == ['lesson']:
                     guide = portable_lesson(guide)
                 return _respond(start_response, '200 OK', json.dumps(guide, ensure_ascii=False).encode(),
@@ -1563,13 +1576,25 @@ def create_app(
 
             if path == "/":
                 today = daily_refresh.day()
-                selected_day = daily_refresh.latest_day()
+                archive = query_params.get('day')
+                if archive is None:
+                    selected_day = daily_refresh.latest_day()
+                else:
+                    try:
+                        selected_day = date.fromisoformat(archive[0]).isoformat()
+                        if archive != [selected_day]:
+                            raise ValueError
+                    except ValueError:
+                        return _error_page(start_response, 400, 'Bad Request', '請使用 YYYY-MM-DD 格式的簡報日期。')
                 picks = daily_refresh.selection(selected_day) if selected_day else []
-                picks = discovery.classify_cached_picks(store, picks, public_domains)
+                if archive and not picks:
+                    return _error_page(start_response, 404, 'Not Found', '這個日期沒有已發布的簡報。')
+                picks = discovery.classify_cached_picks(store, picks, public_domains, with_related=True)
                 status = daily_refresh.status()
                 return _respond(start_response, "200 OK", reader_views.home(
                     store, library, reading_state, store.get_csrf_token(), status, picks=picks,
-                    selected_day=selected_day, today=today).encode("utf-8"))
+                    selected_day=selected_day, today=today, cached_only=cached_only,
+                    archive=bool(archive)).encode("utf-8"))
 
             if path == '/discovery/status':
                 from . import daily_views
@@ -1699,12 +1724,21 @@ def create_app(
                 return _error_page(start_response, 400, "Bad Request", "興趣關鍵字設定無效。")
             return _redirect(start_response, "/")
 
+        if cached_only and path in ('/sync', '/sync/daily'):
+            return _error_page(start_response, 409, 'Conflict', '本機快取驗收模式只能閱讀已保存的簡報。')
+
         if path == "/sync":
             refresh_daily_sources(prefetch=False, force=True)
             return _redirect(start_response, "/")
 
         if path == '/sync/daily':
-            result = refresh_daily_sources(prefetch=False)
+            keys = ('if_day', 'if_legacy_started_at', 'if_legacy_finished_at')
+            observed = tuple(form.get(key) for key in keys) if any(key in form for key in keys) else None
+            try:
+                result = refresh_daily_sources(prefetch=False, observed=observed)
+            except daily.RefreshObservationChanged:
+                return _respond(start_response, '412 Precondition Failed', b'{"error":"refresh_observation_changed"}',
+                                'application/json; charset=utf-8')
             return _respond(start_response,'200 OK',json.dumps(result,ensure_ascii=False).encode('utf-8'),
                             'application/json; charset=utf-8')
 

@@ -102,6 +102,56 @@ class EditionsTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 sources.validate_fetch_url(bad)
 
+    def test_arxiv_image_cap_depends_on_the_official_fixed_asset_url(self):
+        for suffix in ('/plot.png', '/images/figure.JPEG', '/plots/chart.webp', '/diagram.svg'):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(sources.fetch_response_limit(HTML_URL + suffix), 8 * 1024 * 1024)
+        for non_image in (HTML_URL, sources.HF_DAILY_LATEST_URL, sources.arxiv_abs_url(PAPER)):
+            self.assertEqual(sources.fetch_response_limit(non_image), 2 * 1024 * 1024)
+        self.assertEqual(sources.fetch_response_limit(PDF_URL), 20 * 1024 * 1024)
+
+        image = HTML_URL + '/plot.png'
+        for invalid in (
+            image + '?download=1', image + '#figure', image + '?', image + '#',
+            image.replace('arxiv.org', 'arxiv.org.example'), image.replace('arxiv.org', 'www.arxiv.org'),
+            image.replace('https:', 'http:'), image.replace('v3/', 'v0/'),
+            image.replace('v3/', '/'), image.replace('/html/', '/abs/'),
+            image.replace('/plot.png', '/../plot.png'), image.replace('/plot.png', '/figure.html'),
+        ):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                sources.fetch_response_limit(invalid)
+
+    def test_large_image_is_fetched_in_chunks_and_rejected_past_either_size_boundary(self):
+        cap = 8 * 1024 * 1024
+        url = HTML_URL + '/figs/plot.png'
+        body = PNG + b'x' * (cap - len(PNG))
+
+        class Response(BytesIO):
+            status = 200
+
+            def __init__(self, contents, declared=None):
+                super().__init__(contents)
+                self.headers = {} if declared is None else {'Content-Length': str(declared)}
+
+        with patch('knowledge_hub.sources.urllib.request.build_opener') as build:
+            opener = build.return_value
+            opener.open.return_value = Response(body, cap)
+            self.assertEqual(sources.default_fetch(url), body)
+            self.assertIn('image/png', opener.open.call_args.args[0].get_header('Accept'))
+
+            declared = Response(b'', cap + 1)
+            opener.open.return_value = declared
+            with patch.object(declared, 'read', wraps=declared.read) as read:
+                with self.assertRaisesRegex(ValueError, 'Content-Length exceeds 8 MiB'):
+                    sources.default_fetch(url)
+                read.assert_not_called()
+
+            for length in (None, cap - 1):
+                with self.subTest(declared=length):
+                    opener.open.return_value = Response(body + b'x', length)
+                    with self.assertRaisesRegex(ValueError, 'Response body exceeds 8 MiB'):
+                        sources.default_fetch(url)
+
     def fixture_fetch(self,url):
         self.calls.append(url)
         if url == sources.arxiv_metadata_url(PAPER):

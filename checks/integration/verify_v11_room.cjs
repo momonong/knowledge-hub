@@ -26,9 +26,13 @@ const appGuide = {
   chips:[{role:'mechanism',question:appPrompt,anchor:appEvidence.anchor,citations:[appEvidence]}],
 };
 
-async function fixture(browser, width, guide) {
-  const html = await fs.readFile(fixtureFile, 'utf8');
-  const context = await browser.newContext({viewport:{width, height:860}});
+async function fixture(browser, width, guide, {touch = false, native = false, landscape = false} = {}) {
+  let html = await fs.readFile(fixtureFile, 'utf8');
+  if (native) html = html.replace('<html ', '<html data-native-reader ');
+  const context = await browser.newContext({
+    viewport:{width, height:landscape ? 430 : 860}, isMobile:touch, hasTouch:touch,
+    colorScheme:landscape ? 'dark' : 'light', reducedMotion:landscape ? 'reduce' : 'no-preference'
+  });
   const page = await context.newPage();
   const errors = [];
   const saves = [], questions = [];
@@ -144,6 +148,7 @@ async function mobile(browser, width) {
     await right.press('Home');
     assert.equal(await left.getAttribute('aria-selected'), 'true');
     assert.equal(await left.evaluate(element => element === document.activeElement), true);
+    await page.locator('[data-guide-disclosure] > summary').click();
     await page.locator('#fixture-quote').click();
     assert.equal(await right.getAttribute('aria-selected'), 'true');
     await page.waitForFunction(() => document.activeElement?.id === 'S2.p10');
@@ -157,6 +162,85 @@ async function mobile(browser, width) {
     await page.keyboard.press('Escape');
     assert.equal(await drawer.isVisible(), false);
     assert.equal(await ask.evaluate(element => element === document.activeElement), true);
+    assert.deepEqual(errors, []);
+  } finally { releaseVisual(); await context.close(); }
+}
+
+async function mobileReadingPosition(browser, width, native) {
+  const {context, page, errors, releaseVisual} = await fixture(browser, width, undefined, {
+    touch:true, native, landscape:width === 768
+  });
+  const eventFrame = () => page.evaluate(() => new Promise(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  const locationOf = locator => locator.evaluate(element => element.getBoundingClientRect().top);
+  async function tapTab(tab) {
+    const bounds = await tab.boundingBox();
+    if (!bounds || bounds.y < 0 || bounds.y + bounds.height > page.viewportSize().height) return tab.tap();
+    // A locator tap can first recenter a sticky element by scrolling the document.
+    await page.touchscreen.tap(bounds.x + bounds.width / 2, bounds.y + bounds.height / 2);
+  }
+  const evidenceDir = process.env.KH_ROOM_EVIDENCE;
+  const label = (native ? 'native' : 'web') + '-' + width;
+  const capture = stage => evidenceDir && page.screenshot({path:path.join(evidenceDir,`${label}-${stage}.png`)});
+  try {
+    const guide = page.getByRole('tab', {name:'導讀'});
+    const source = page.getByRole('tab', {name:'原文'});
+    await tapTab(guide);
+    await page.locator('[data-guide-disclosure] > summary').tap();
+    const quote = page.locator('#fixture-quote');
+    await quote.evaluate(link => {
+      const text = '這是導讀用來說明實驗設計、量測條件與適用限制的段落。'.repeat(6);
+      const passages = Array.from({length:8}, () => {
+        const paragraph = document.createElement('p');
+        paragraph.className = 'prose';
+        paragraph.textContent = text;
+        return paragraph;
+      });
+      link.before(...passages.slice(0, 4));
+      link.after(...passages.slice(4));
+      link.scrollIntoView({block:'center'});
+    });
+    await eventFrame();
+    const guideBefore = await locationOf(quote);
+    await quote.tap();
+    await page.waitForFunction(() => document.activeElement?.id === 'S2.p10');
+    const citation = await page.evaluate(() => {
+      const tab = document.querySelector('#room-guide-tab');
+      const box = tab.getBoundingClientRect();
+      const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+      return {
+        guideTabReachable: tab.contains(hit),
+        navBottom: tab.closest('.room-navigation').getBoundingClientRect().bottom,
+        focusedSourceTop: document.activeElement.getBoundingClientRect().top
+      };
+    });
+    await capture('citation');
+    const paragraph = page.locator('[id="S2.p13"]');
+    await paragraph.evaluate(element => element.scrollIntoView({block:'center'}));
+    await eventFrame();
+    const sourceBefore = await locationOf(paragraph);
+    await tapTab(guide);
+    await eventFrame();
+    const guideAfter = await locationOf(quote);
+    await capture('guide-return');
+    await tapTab(source);
+    await eventFrame();
+    const sourceAfter = await locationOf(paragraph);
+    await capture('source-return');
+    const result = {citation, guideBefore, guideAfter, sourceBefore, sourceAfter};
+    console.log(label, JSON.stringify(result));
+    if (evidenceDir)
+      await fs.writeFile(path.join(evidenceDir,label+'.json'),JSON.stringify(result,null,2) + '\n');
+    assert.ok(citation.guideTabReachable, 'The guide tab stays reachable while reading a deep source citation');
+    assert.ok(citation.focusedSourceTop >= citation.navBottom, 'Reader navigation leaves the citation focus visible');
+    assert.ok(Math.abs(guideBefore - guideAfter) <= 2, 'The guide returns to the line that opened the citation');
+    assert.ok(Math.abs(sourceBefore - sourceAfter) <= 2, 'The original text returns to its last reading position');
+    assert.equal(await source.evaluate(tab => tab === document.activeElement), true);
+    await page.keyboard.press('ArrowLeft');
+    await eventFrame();
+    assert.equal(await guide.getAttribute('aria-selected'), 'true');
+    assert.equal(await guide.evaluate(tab => tab === document.activeElement), true);
+    assert.ok(Math.abs(guideBefore - await locationOf(quote)) <= 2, 'Keyboard switching preserves the same guide position');
     assert.deepEqual(errors, []);
   } finally { releaseVisual(); await context.close(); }
 }
@@ -184,6 +268,8 @@ async function appFollowup(browser, scenario) {
       assert.equal(await dispatchAppQuestion(page,{role:'limits'}),false);
       assert.equal(await dispatchAppQuestion(page,{question:'字'.repeat(2001)}),false);
       releaseGuide();
+      await page.locator('#room-guide-tab').click();
+      await page.locator('[data-guide-disclosure] > summary').click();
       await page.locator('[data-guide-chip="mechanism"]').waitFor({state:'attached'});
       assert.deepEqual(questions,[]);
       assert.equal(await page.locator('[data-room-drawer]').isVisible(),false);
@@ -208,6 +294,8 @@ async function appFollowup(browser, scenario) {
       assert.equal(questions.length,1);
       assert.equal(await review.count(),0);
       await page.reload();
+      await page.locator('#room-guide-tab').click();
+      await page.locator('[data-guide-disclosure] > summary').click();
       await page.locator('[data-guide-chip="mechanism"]').waitFor({state:'attached'});
       assert.equal(questions.length,1);
       return;
@@ -215,6 +303,8 @@ async function appFollowup(browser, scenario) {
     const question = scenario === 'unmatched' ? appPrompt + ' 請舉例。' : appPrompt;
     if (scenario === 'unmatched') {
       releaseGuide();
+      await page.locator('#room-guide-tab').click();
+      await page.locator('[data-guide-disclosure] > summary').click();
       await page.locator('[data-guide-chip="mechanism"]').waitFor({state:'attached'});
     }
     assert.equal(await dispatchAppQuestion(page,{question}),true);
@@ -252,6 +342,10 @@ async function appFollowup(browser, scenario) {
     await desktop(browser);
     for (const width of [390, 320]) await mobile(browser, width);
     console.log('Reading room passed at 1360, 390, and 320 pixels.');
+    const positionChecks = await Promise.allSettled([[320, true], [390, false], [768, true]]
+      .map(([width, native]) => mobileReadingPosition(browser, width, native)));
+    const failures = positionChecks.filter(result => result.status === 'rejected').map(result => result.reason);
+    if (failures.length) throw new AggregateError(failures, 'Narrow reading position checks failed');
     for (const scenario of ['matched','wrong-version','unmatched','unavailable']) await appFollowup(browser,scenario);
     console.log('App follow-up passed: queued single send, rejected wrong edition, manual unmatched and unavailable.');
   } finally { await browser.close(); }

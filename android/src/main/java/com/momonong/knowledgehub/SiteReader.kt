@@ -55,7 +55,7 @@ internal fun SiteReader(
     onBackAtRoot: () -> Unit,
     loginForUpdate: Boolean,
     onReturnToUpdate: () -> Unit,
-    onUpdate: () -> Unit,
+    onUpdate: (() -> Unit)?,
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
@@ -68,8 +68,9 @@ internal fun SiteReader(
     val presentationScript = remember(resources) {
         fun raw(id: Int) = resources.openRawResource(id).bufferedReader().use { it.readText().trim() }
         val origin = JSONObject.quote(SitePolicy.ORIGIN)
+        val prefix = JSONObject.quote(SitePolicy.PATH_PREFIX)
         val css = JSONObject.quote(raw(R.raw.reader_surface_css))
-        "${raw(R.raw.reader_header)}($origin);\n${raw(R.raw.reader_surface)}($origin,$css)"
+        "${raw(R.raw.reader_header)}($origin,$prefix);\n${raw(R.raw.reader_surface)}($origin,$css,$prefix)"
     }
     // A new task starts at Today. Android recreation restores only the last safe GET.
     var resumeUrl by rememberSaveable { mutableStateOf(SitePolicy.HOME) }
@@ -123,8 +124,9 @@ internal fun SiteReader(
         val previous = if (returnToList) view.copyBackForwardList().let { history ->
             if (history.currentIndex > 0) history.getItemAtIndex(history.currentIndex - 1)?.url else null
         } else null
-        val backArgument = if (previous?.substringBefore('#') == url) ", true" else ""
-        val invocation = "$navigationScript(${JSONObject.quote(url)}, ${JSONObject.quote(SitePolicy.ORIGIN)}$backArgument)"
+        val returnInHistory = previous?.substringBefore('#') == url
+        val invocation = "$navigationScript(${JSONObject.quote(url)}, ${JSONObject.quote(SitePolicy.ORIGIN)}, " +
+            "$returnInHistory, ${JSONObject.quote(SitePolicy.PATH_PREFIX)})"
         view.evaluateJavascript(invocation) { dispatched ->
             if (view === webView && epoch == navigationEpoch) {
                 pendingDispatch = false
@@ -275,7 +277,7 @@ private fun configureSiteWebView(view: WebView) {
         setSupportMultipleWindows(false)
         useWideViewPort = true
         userAgentString = "${userAgentString.trimEnd()} KnowledgeHubAndroid/2"
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
+        if (!BuildConfig.MVP_PREVIEW && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
             WebSettingsCompat.setWebAuthenticationSupport(this, WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_APP)
         }
     }

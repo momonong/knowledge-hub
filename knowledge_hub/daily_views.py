@@ -3,7 +3,6 @@
 from urllib.parse import quote, urlsplit
 
 from .connections import reading_url
-from .excerpts import preview
 from .sources import HF_FEED_LABEL, SAFE_ANCHOR_RE
 from .study_views import e, hidden
 
@@ -15,7 +14,7 @@ _PROVIDERS = {
 }
 _REASONS = {'reading': '接上閱讀', 'question': '回到未解問題'}
 _QUICK_READ_LABELS = (
-    ('mechanism', '核心機制'), ('metrics', '實測與指標'), ('comparison', '和什麼比較'), ('limits', '限制與代價'),
+    ('mechanism', '核心機制'), ('metrics', '實測與指標'), ('comparison', '和什麼比較'),
 )
 _REFRESH_STATES = {'running': '更新中', 'completed': '已完成', 'partial': '部分完成', 'failed': '更新失敗'}
 _SOURCE_STATES = {'updated': '已更新', 'unchanged': '無變更', 'failed': '讀取失敗', 'unattempted': '尚未嘗試'}
@@ -103,36 +102,50 @@ def _legacy_why(pick):
     return angle if has_history else '探索候選。' + angle
 
 
-def _layers(pick, item_path, version_id, title):
+def _layers(pick, item_path, version_id, title, tools):
+    from .briefs import introduction, reading_detail
+    from .reader_views import knowledge_echo, knowledge_echo_source
+
     brief = pick.get('brief') or {}
     l1, l2 = brief.get('l1') or {}, brief.get('l2') or {}
-    change = l1.get('change', '')
-    highlight = l1.get('highlight', '')
-    if change and highlight.startswith(change):
-        highlight = highlight[len(change):].strip()
-    if not change:
-        change, highlight = highlight, ''
+    lede, limits = introduction(brief)
+    excerpt = pick.get('evidence', '')
+    excerpt_note = ''
+    if (not l1 or brief.get('state') == 'degraded') and excerpt:
+        excerpt_note = f'<blockquote class="briefing-excerpt"><span class="meta">作者來源節錄</span><p>{e(excerpt)}</p></blockquote>'
+    related = pick.get('related_knowledge')
+    old = knowledge_echo(related, show_source=False)
+
+    visible = (f'<div class="daily-l1 briefing-l1"><p class="briefing-lede">{e(lede)}</p>'
+               '<dl class="briefing-scan">'
+               f'<div><dt>限制／條件</dt><dd>{e(limits)}</dd></div>'
+               f'<div data-private><dt>接上舊知</dt><dd>{old}</dd></div>'
+               '</dl></div>')
+    if brief.get('state') == 'degraded':
+        visible += '<p class="briefing-warning" role="status">速讀未完成，先看目前可用的來源。</p>'
+
     relevance = l1.get('relevance') or pick.get('spectrum_reason') or _legacy_why(pick)
     if category := pick.get('category'):
         compact = relevance.removeprefix(f'屬於{category}。').strip()
         relevance = compact or pick.get('spectrum_reason') or relevance
-    lede = f'<p class="briefing-lede">{e(" ".join(filter(None, (change, highlight))))}</p>' if change else ''
-    if not change and (excerpt := pick.get('evidence')):
-        quote = preview(excerpt, 160)[0]
-        label = '摘要節錄' if pick['version']['scope'] == 'abstract' else '原文節錄'
-        lede = (f'<p class="briefing-source-preview reader-native-only"><strong>{label}</strong> {e(quote)}</p>'
-                '<details class="briefing-excerpt-toggle" data-daily-evidence><summary>查看來源節錄</summary>'
-                f'<blockquote class="briefing-excerpt"><span class="meta">作者來源節錄</span>'
-                f'<p>{e(excerpt)}</p></blockquote></details>')
-    visible = (f'<div class="daily-l1 briefing-l1">{lede}'
-               f'<p class="briefing-relevance"><strong>值得讀的理由</strong> {e(relevance)}</p></div>')
-    if brief.get('state') == 'degraded':
-        visible += '<p class="briefing-warning" role="status">速讀未完成，先看目前可用的來源。</p>'
+    evidence = brief.get('reading_evidence') or {}
+    has_source = brief.get('source_scope') != 'unavailable'
 
-    metric_link = _metric_link(brief.get('metrics_source'), item_path, version_id)
+    def citation(field):
+        if not has_source:
+            return ''
+        if field == 'metrics':
+            if link := _metric_link(brief.get('metrics_source'), item_path, version_id):
+                return link
+        key = 'prior' if field == 'comparison' and 'prior' in evidence else field
+        anchor = evidence.get(key, {}).get('anchor', '')
+        if not SAFE_ANCHOR_RE.fullmatch(anchor):
+            return ''
+        return f' <a class="briefing-metric" href="{e(reading_url(item_path, version_id, anchor))}">核對原文</a>'
+
     detail = ''.join(
-        f'<div><dt>{label}</dt><dd>{e(l2[key])}{metric_link if key == "metrics" else ""}</dd></div>'
-        for key, label in _QUICK_READ_LABELS if l2.get(key)
+        f'<div><dt>{label}</dt><dd>{e(reading_detail(brief, key))}{citation(key)}</dd></div>'
+        for key, label in _QUICK_READ_LABELS if l2.get(key) or evidence
     )
     reasons = _reasons(pick.get('reasons', ()))
     detail_heading = '展開 1 分鐘速讀' if detail else '查看選文脈絡'
@@ -140,15 +153,16 @@ def _layers(pick, item_path, version_id, title):
         detail = f'<dl class="daily-l2 briefing-read-grid">{detail}</dl>'
     if brief.get('state') == 'degraded' and brief.get('error'):
         detail += f'<p class="meta">{e(brief["error"])}</p>'
-    detail += reasons
-    if not detail:
-        return visible, ''
+    if related and (echo_source := knowledge_echo_source(related)):
+        detail += f'<p data-private>舊知回聲{echo_source}</p>'
+    detail += (f'<p class="briefing-relevance"><strong>選文脈絡</strong> {e(relevance)}</p>'
+               f'{excerpt_note}{reasons}{tools}')
     return (visible, f'<details class="daily-quick-read briefing-quick-read">'
                      f'<summary aria-label="{e(detail_heading + "《" + title + "》")}">{detail_heading}</summary>'
                      f'<div class="briefing-read-content">{detail}</div></details>')
 
 
-def story(pick, index, csrf, day):
+def story(pick, csrf, day):
     """A self-contained server-rendered card. Native disclosure needs no script."""
     from .reader_views import SCOPE, date_label, domain_summary
 
@@ -164,7 +178,6 @@ def story(pick, index, csrf, day):
         return (f'<article {base} daily-story-skipped">{heading}<div class="briefing-skipped">'
                 f'<span>已略過</span>{controls}</div></article>')
 
-    l1, l2 = _layers(pick, item_path, version['id'], title)
     hf = version['label'] == HF_FEED_LABEL
     provider = 'Hugging Face Papers' if hf else _PROVIDERS.get(item['source_name'], item['source_name'])
     date = date_label(version.get('published_at'))
@@ -178,14 +191,12 @@ def story(pick, index, csrf, day):
                     if source else f'<span class="briefing-publisher">{e(publisher)}</span>')
     category = f'<span class="briefing-topic">{e(pick["category"])}</span>' if pick.get('category') else ''
     full_text = _full_text_form(item, item_path, version, csrf)
-    lead = ' briefing-lead' if index == 0 else ''
+    tools = f'<div class="briefing-card-tools">{source_label}{full_text}{controls}</div>'
     domains = pick.get('domains', {})
-    if domains and pick.get('category') in domains:
-        category = ''
-    return (f'<article {base}{lead}"><div class="briefing-story-meta">{category}'
+    l1, l2 = _layers(pick, item_path, version['id'], title, domain_summary(domains) + tools)
+    return (f'<article {base}"><div class="briefing-story-meta">{category}'
             f'<span class="briefing-edition">{e(edition)}</span>{status}</div>{heading}{l1}'
-            f'{l2}{domain_summary(domains)}<div class="briefing-actions"><a class="button briefing-start" href="{e(link)}">開始一起讀</a>'
-            f'{full_text}{controls}</div>{source_label}</article>')
+            f'<div class="briefing-actions"><a class="button briefing-start" href="{e(link)}">開始一起讀</a>{l2}</div></article>')
 
 
 def _refresh_time(stamp, fallback='—'):

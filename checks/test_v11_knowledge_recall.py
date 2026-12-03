@@ -153,6 +153,33 @@ class KnowledgeRecallTest(unittest.TestCase):
         self.assertIn('動作條件式動態模型', rows['question']['reason'])
         self.assertIn('需要預測多遠', rows['question']['excerpt'])
 
+    def test_distinct_saved_records_on_one_paper_survive_duplicate_notes_and_link_both_sides(self):
+        focal, version = self.paper(100, 'Pool admission under variable load',
+                                    'We reuse elastic slab allocation to avoid idle blocks.')
+        old, old_version = self.paper(101, 'An earlier pool experiment', 'We retain the original timings.')
+        question = 'Does elastic slab allocation still help when requests are short?'
+        self.store.add_note(old['id'], old_version['id'], 'p1', '#盲點/待查\n' + question)
+        progress = StudyService(self.store).save_progress(
+            old['id'], old_version['id'], 'distinct-records', None,
+            'Elastic slab allocation can reuse blocks across tenants.', question,
+        )
+        rows = recommend(self.store, focal, version)
+        self.assertEqual({row['kind'] for row in rows}, {'question', 'understanding'})
+        self.assertEqual(len(rows), 2)
+        expected_record = reading_url(old['id'], old_version['id'], f'progress-{progress["id"]}')
+        self.assertTrue(all(row['href'] == expected_record for row in rows))
+        self.assertTrue(all(row['focal_href'] == reading_url(focal['id'], version['id'], 'p1') for row in rows))
+        self.assertTrue(all('avoid idle blocks' in row['focal_excerpt'] for row in rows))
+        self.assertIn(question, next(row['excerpt'] for row in rows if row['kind'] == 'question'))
+
+    def test_broad_background_label_does_not_surface_a_private_question_without_specific_overlap(self):
+        focal, version = self.paper(100, 'A vision-language model for land cover classification',
+                                    'The vision-language model is trained to identify coastal wetlands.')
+        old, older_version = self.paper(101, 'A design note', 'This source is about restaurant menus.')
+        self.store.add_note(old['id'], older_version['id'], 'p1',
+                            '#盲點/待查\nCan a vision-language model translate a restaurant menu?')
+        self.assertEqual(recommend(self.store, focal, version), [])
+
     def test_generic_words_do_not_create_relationships(self):
         focal, version = self.paper(100, 'A novel AI model',
                                    'Our framework shows high performance and uses several methods and a new dataset.')

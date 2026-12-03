@@ -7,6 +7,7 @@ from urllib.parse import unquote
 from . import hive_guide, hive_reader, learning, study_views, visuals
 from .connections import reading_url
 from .domains import article_domains
+from .excerpts import preview
 from .sources import HF_FEED_LABEL, SAFE_ANCHOR_RE
 from .study_views import e, hidden
 
@@ -118,7 +119,8 @@ def source_outline(blocks):
             '<ul>' + ''.join(links) + '</ul></details>')
 
 
-def home(store, library, reading, csrf, daily_status=None, *, picks=(), selected_day=None, today=None):
+def home(store, library, reading, csrf, daily_status=None, *, picks=(), selected_day=None, today=None,
+         cached_only=False, archive=False):
     from .daily_views import story
 
     display_day = selected_day or today or datetime.now(timezone(timedelta(hours=8))).date().isoformat()
@@ -138,39 +140,43 @@ def home(store, library, reading, csrf, daily_status=None, *, picks=(), selected
     else:
         health = ''
     health_label = f'{health} · 各來源更新與失敗紀錄' if health else '來源狀態'
+    update = '<span class="meta">本機快取</span>' if cached_only else (
+        '<form method="post" action="/sync" data-busy="正在更新公開來源…">'
+        f'{hidden("csrf", csrf)}<button class="text-action" type="submit">更新簡報</button></form>'
+    )
     parts = [f'<section class="briefing" aria-labelledby="briefing-heading" data-daily>'
              f'<header class="briefing-masthead"><div>'
              f'<p class="briefing-date"><time datetime="{e(display_day)}">{day_text}</time>{count}</p>'
              f'<h1 id="briefing-heading">{heading}</h1></div>'
-             '<div class="briefing-update"><form method="post" action="/sync" data-busy="正在更新公開來源…">'
-             f'{hidden("csrf", csrf)}<button class="text-action" type="submit">更新簡報</button></form>'
+             f'<div class="briefing-update">{update}'
              f'<a id="daily-status" href="/discovery/status">{health_label}</a></div></header>']
-    if earlier:
-        parts.append('<p class="briefing-edition-note">今日簡報尚未發布，先看這期。</p>')
-    parts.append('<div class="briefing-layout"><div class="briefing-stories">')
-    if not picks:
-        message = ('目前沒有足夠的新文章。可以先接著讀，或稍後更新簡報。' if daily_status
-                   else '本期簡報尚未備妥。你可以先接著讀，或更新簡報。')
-        parts.append(f'<div class="briefing-empty"><h2>今日選文</h2><p>{e(message)}</p></div>')
-    parts.extend(story(pick, index, csrf, display_day) for index, pick in enumerate(picks))
-    parts.append('</div><aside class="briefing-rail" aria-label="閱讀與選文資訊">')
+    if archive:
+        parts.append('<p class="briefing-edition-note"><a href="/">回到最新一期</a></p>')
+    elif earlier:
+        note = '正在閱讀已保存的一期。' if cached_only else '今日簡報尚未發布，先看這期。'
+        parts.append(f'<p class="briefing-edition-note">{note}</p>')
     recent = resumable(store, reading)
     if recent:
         row = recent[0]
         href, preview, original = continuation_links(row)
-        parts.append('<section class="briefing-resume"><h2>接續閱讀</h2>'
-                     f'<h3><a href="{e(href)}">{e(row["title"])}</a></h3>'
+        parts.append('<aside class="briefing-rail" aria-label="閱讀進度"><section class="briefing-resume">'
+                     f'<p class="briefing-resume-title"><span>接續閱讀</span><a href="{e(href)}">{e(row["title"])}</a></p>'
                      f'<p class="briefing-preview">{e(preview[:220])}</p>'
-                     f'<div class="briefing-resume-actions"><a class="text-action" href="{e(href)}">繼續閱讀</a>{original}</div>'
-                     f'<p class="meta">{e(date_label(row["updated_at"]))} · {e(edition_label(row))}</p></section>')
+                     f'{original}</section>')
         if len(recent) > 1:
             parts.append('<details class="briefing-rail-section"><summary>其他閱讀進度</summary>')
             for row in recent[1:]:
                 href, _, original = continuation_links(row)
                 parts.append(f'<a class="background-link" href="{e(href)}">{e(row["title"])} · {e(edition_label(row))}</a>{original}')
-            parts.append('</details>')
-        parts.append('<a class="briefing-rail-link text-action" href="/reading">查看全部閱讀進度</a>')
-    parts.append('<details class="briefing-rail-section"><summary>選文與來源</summary>'
+            parts.append('<a class="briefing-rail-link text-action" href="/reading">查看全部閱讀進度</a></details>')
+        parts.append('</aside>')
+    parts.append('<div class="briefing-stories">')
+    if not picks:
+        message = ('這個本機庫還沒有保存簡報。' if cached_only
+                   else '本期簡報尚未備妥。你可以先接著讀，或更新簡報。')
+        parts.append(f'<div class="briefing-empty"><h2>今日選文</h2><p>{e(message)}</p></div>')
+    parts.extend(story(pick, csrf, display_day) for pick in picks)
+    parts.append('</div><div class="briefing-information"><details class="briefing-rail-section"><summary>選文與來源</summary>'
                  '<p>每天台灣時間 07:00 更新。</p>')
     freshness = f'上次成功讀取來源：{date_label(last)}' if last else '尚無成功更新紀錄'
     parts.append(f'<p class="meta">{e(freshness)}</p>')
@@ -185,7 +191,7 @@ def home(store, library, reading, csrf, daily_status=None, *, picks=(), selected
         guide = guides.get(sid)
         if guide:
             parts.append(f'<a class="background-link" href="{e(reading_url(guide["item_id"], guide["version_id"]))}">{e(guide["title"])}</a>')
-    parts.append('<a class="briefing-rail-link text-action" href="/library">瀏覽知識庫</a></details></aside></div></section>')
+    parts.append('<a class="briefing-rail-link text-action" href="/library">瀏覽知識庫</a></details></div></section>')
     return shell(heading, csrf, ''.join(parts), styles=('briefing',))
 
 
@@ -293,10 +299,11 @@ def related_knowledge_panel(recommendations):
         if not (href and action and title and reason):
             continue
         quote = f'<blockquote data-connection-excerpt>{e(excerpt)}</blockquote>' if excerpt else ''
+        focal = knowledge_echo_source(row)
         cards.append(f'<li><details data-knowledge-kind="{e(kind)}"><summary>'
                      f'<strong>{e(title)}</strong><span data-connection-reason>{e(reason)}</span></summary>'
                      f'<div class="room-connection-detail">{quote}'
-                     f'<a href="{e(href)}" data-connection-destination>{action}</a></div></details></li>')
+                     f'<a href="{e(href)}" data-connection-destination>{action}</a>{focal}</div></details></li>')
         if len(cards) == 4:
             break
     if not cards:
@@ -307,6 +314,81 @@ def related_knowledge_panel(recommendations):
             '<span id="room-connections-title">這篇連到你庫裡的舊知</span> '
             f'<span class="room-connections-count">{len(cards)} 筆</span></summary>'
             '<ul role="list">' + ''.join(cards) + '</ul></details></section>')
+
+
+def primary_echo(rows):
+    """Prefer an actual saved question or understanding with a source passage."""
+    return next((row for row in rows if row.get('kind') in ('question', 'understanding')
+                 and row.get('focal_href')), rows[0] if rows else None)
+
+
+def knowledge_echo_source(row):
+    href = _related_destination(row.get('focal_href', ''))
+    if href and href.startswith('/items/') and '#' in href:
+        return f' <a class="source-link" href="{e(href)}" data-echo-source>看本篇原文</a>'
+    return ''
+
+
+def knowledge_echo(row, *, show_source=True):
+    if row and (href := _related_destination(row.get('href', ''))) and row.get('title') and row.get('reason'):
+        source = knowledge_echo_source(row) if show_source else ''
+        return (f'<a href="{e(href)}">{e(row["title"])}</a> '
+                f'<span>{e(row.get("echo") or row["reason"])}</span>{source}')
+    return '<span class="meta">暫無相近的庫內紀錄</span>'
+
+
+def _figure_link(row):
+    return (f'<p class="figure-reading-link" data-figure-link="{e(row["anchor"])}">'
+            f'<a href="#kh-visual-{e(row["anchor"])}">{e(row["label"])}</a> '
+            f'<span>看圖重點 · {e(row["focus"])}</span></p>')
+
+
+def _figure_group(rows, role):
+    selected = [row for row in rows if row['role'] == role]
+    links = _figure_link(selected[0]) if selected else ''
+    if len(selected) > 1:
+        links += (f'<details class="figure-more"><summary>另有 {len(selected)-1} 項圖表</summary>'
+                  + ''.join(_figure_link(row) for row in selected[1:]) + '</details>')
+    return f'<div data-figure-group="{role}">{links}</div>'
+
+
+def reading_outline(item, version, brief, related=(), figures=()):
+    """Give the reader a concrete comparison, its boundary, and a way to check it."""
+    from .briefs import build_brief, introduction, reading_detail, with_source_intro
+
+    pick = {'item':item, 'version':version}
+    brief = with_source_intro(brief, pick) if brief else build_brief(pick)
+    novelty, limits = introduction(brief)
+    basis = brief.get('intro_sources') if brief.get('source_scope') != 'unavailable' else None
+    extracted = brief.get('reading_evidence') if brief.get('source_scope') != 'unavailable' else None
+    anchors = {b['anchor'] for b in version.get('blocks', ())}
+    panels = {row['anchor'] for row in figures}
+    def citation(field):
+        key = (basis or {}).get(field) or (extracted or {}).get(field, {}).get('anchor')
+        if not key or not SAFE_ANCHOR_RE.fullmatch(key):
+            return ''
+        target = 'kh-visual-' + key if key in panels else key if key in anchors else ''
+        return f' <a class="source-link" href="#{e(target)}">核對依據</a>' if target else ''
+    ref = brief.get('metrics_source') or {}
+    ref_anchor = ref.get('anchor')
+    metric_link = citation('metrics')
+    if (brief.get('source_scope') != 'unavailable' and str(ref.get('version_id')) == str(version['id'])
+            and ref_anchor in anchors):
+        metric_link = f' <a class="source-link" href="#{e(ref_anchor)}">核對量測</a>'
+    comparison = reading_detail(brief, 'comparison')
+    comparison_key = 'prior' if (extracted or {}).get('prior') else 'comparison'
+    contents = (f'<div><dt>核心新意</dt><dd>{e(novelty)}{citation("highlight")}'
+                f'<p class="outline-comparison">{e(comparison)}{citation(comparison_key)}</p></dd></div>'
+                f'<div><dt>作法</dt><dd>{e(reading_detail(brief, "mechanism"))}{citation("mechanism")}'
+                + _figure_group(figures, 'method') + '</dd></div>'
+                f'<div><dt>實驗結果</dt><dd>{e(reading_detail(brief, "metrics"))}{metric_link}'
+                + _figure_group(figures, 'results') + '</dd></div>'
+                f'<div><dt>限制／邊界</dt><dd>{e(limits)}{citation("limits")}</dd></div>'
+                f'<div data-private><dt>接上舊知</dt><dd>{knowledge_echo(primary_echo(related))}</dd></div>')
+    return ('<section class="room-outline" id="reader-outline" data-position aria-labelledby="reader-outline-title">'
+            '<h2 id="reader-outline-title">閱讀骨架</h2><dl>' + contents + '</dl>'
+            + ('<a class="source-link" href="#figures" data-find-figures>找同版圖表</a>'
+               if not figures and visuals.paper_url(item['key'], version['label']) else '') + '</section>')
 
 
 def detail(item, version, context, service, reading, csrf, safe_href, *, error='', form=None, local_reader=None,
@@ -329,6 +411,11 @@ def detail(item, version, context, service, reading, csrf, safe_href, *, error='
     visual_source = visuals.paper_url(item['key'], version['label'])
     has_hive_guide = visual_source == hive_reader.PAPER
     title = version.get("title") or item["title"]
+    heading, separator, subtitle = title.partition(': ')
+    if not (separator and 0 < len(heading) <= 30):
+        heading = title if len(title) <= 56 else preview(title, 54)[0].rstrip() + '…'
+        subtitle = ''
+    subtitle_html = f'<p class="room-title-detail">{e(subtitle)}</p>' if subtitle else ''
     domains = article_domains(title, version["blocks"])
     context_error = ''
     try:
@@ -341,12 +428,12 @@ def detail(item, version, context, service, reading, csrf, safe_href, *, error='
              f'data-revision="{state["revision"]}" data-tab="{e(state["tab"])}" data-anchor="{e(state["anchor"])}" '
              f'data-reading-scope="{e(version["scope"])}" id="reader-start">',
              '<a class="back-link" href="/">← 回到今天的閱讀</a>',
-             f'<header class="reader-heading"><h1>{e(title)}</h1>'
+             f'<header class="reader-heading"><h1>{e(heading)}</h1>{subtitle_html}'
              f'<p class="meta">{e(date_label(version["published_at"]))} · {e(version["label"])} · {e(SCOPE[version["scope"]])}</p>'
              f'{domain_summary(domains)}</header>',
              '<div class="room-navigation"><div class="room-tabs" role="tablist" aria-label="閱讀內容">'
              '<button id="room-guide-tab" type="button" role="tab" aria-selected="true" data-tab-button="lesson" aria-controls="panel-lesson">導讀</button>'
-             '<button id="room-source-tab" type="button" role="tab" aria-selected="false" data-tab-button="original" aria-controls="panel-original">原文</button>'
+             '<button id="room-source-tab" type="button" role="tab" aria-selected="false" data-tab-button="original" aria-controls="panel-original">原文與圖表</button>'
              '</div><button class="room-tool" type="button" data-room-ask aria-controls="conversation" aria-expanded="false">追問</button>'
              '<a class="room-tool room-notes-link reader-native-only" href="#study-save">筆記</a></div>'
              '<p class="room-save-status" role="status" data-room-save-status></p>']
@@ -356,41 +443,47 @@ def detail(item, version, context, service, reading, csrf, safe_href, *, error='
                  '<section id="panel-lesson" class="room-pane room-guide" data-reader-panel="lesson" '
                  'aria-label="導讀" tabindex="0">')
     from . import layer_views
-    parts.append(related_knowledge_panel(related_knowledge))
-    parts.append(layer_views.guide_panel())
-    parts.append('<details class="room-fold"><summary>先前教材與教學紀錄</summary>')
+    figures = context.get('figure_links', ())
+    parts.append(reading_outline(item, version, context.get('edition_brief'), related_knowledge, figures))
+    parts.append('<details class="room-fold room-deep-guide" data-guide-disclosure><summary>深入導讀</summary>'
+                 + layer_views.guide_panel() + '</details>')
+    parts.append('<noscript><p><a href="' + safe_href(version["source_url"]) + '">開啟固定版本原文</a></p></noscript>')
+    parts.append('</section>')
+    archive = ['<div class="reading-secondary" data-reading-archive>',
+               related_knowledge_panel(related_knowledge)]
+    archive.append('<details class="room-fold"><summary>先前教材與教學紀錄</summary>')
     if has_hive_guide and context.get('hive_videos'):
-        parts.append(hive_reader.video_section(item_id, version_id))
-    parts.append('<div id="study">')
+        archive.append(hive_reader.video_section(item_id, version_id))
+    archive.append('<div id="study">')
     if lesson:
-        parts.append(f'<p class="meta">依本篇與背景原文產生 · 教材與引用已保存</p><article id="study-{lesson["id"]}" data-study-state="completed">'
+        archive.append(f'<p class="meta">依本篇與背景原文產生 · 教材與引用已保存</p><article id="study-{lesson["id"]}" data-study-state="completed">'
                      + lesson_sections(lesson, safe_href) + '</article>')
     elif guide:
-        parts.append(curated_guide(guide, safe_href))
+        archive.append(curated_guide(guide, safe_href))
     else:
-        parts.append('<details class="lesson-start"><summary>先前版本的模型教學與狀態</summary>')
-        parts.append(f'<form method="post" action="/items/{item_id}/teach" data-study-operation data-busy="正在讀取原文與整理教學，請稍候…">{base}'
+        archive.append('<details class="lesson-start"><summary>先前版本的模型教學與狀態</summary>')
+        archive.append(f'<form method="post" action="/items/{item_id}/teach" data-study-operation data-busy="正在讀取原文與整理教學，請稍候…">{base}'
                      f'{hidden("request_id",form.get("request_id") if form.get("mode")=="lesson" else secrets.token_urlsafe(24))}'
                      f'<button class="button" type="submit"{off}>開始教我</button></form>')
         if service.provider is None:
-            parts.append('<p class="notice" data-study-provider="unconfigured" data-answer-provider="unconfigured">這個舊版教學入口尚未設定模型。</p>')
+            archive.append('<p class="notice" data-study-provider="unconfigured" data-answer-provider="unconfigured">這個舊版教學入口尚未設定模型。</p>')
         elif version['scope'] == 'abstract':
-            parts.append('<p class="meta">先嘗試取得這個版本的全文，再依實際可用範圍教學。</p>')
-        parts.append('</details>')
+            archive.append('<p class="meta">先嘗試取得這個版本的全文，再依實際可用範圍教學。</p>')
+        archive.append('</details>')
     for row in records:
         if row['mode'] == 'lesson' and row['state'] != 'completed':
-            parts.append(f'<article id="study-{row["id"]}" data-study-state="{e(row["state"])}">'
+            archive.append(f'<article id="study-{row["id"]}" data-study-state="{e(row["state"])}">'
                          + operation_status(row, csrf, diagnostics.get(row['id'], {})) + '</article>')
-    parts.append('</div></details>')
+    archive.append('</div></details>')
     steps = context.get('journey',{}).get('steps', [])[:3]
-    parts.append('<details id="backgrounds" class="backgrounds" data-position><summary>串連既有知識與先備教材</summary><p class="meta">依主題建議的背景；出現相同詞彙不代表採用相同方法。</p>')
+    archive.append('<details id="backgrounds" class="backgrounds" data-position><summary>串連既有知識與先備教材</summary><p class="meta">依主題建議的背景；出現相同詞彙不代表採用相同方法。</p>')
     if context_error:
-        parts.append(f'<p class="notice">暫時無法找回背景與相關理解：{e(context_error)}</p>')
+        archive.append(f'<p class="notice">暫時無法找回背景與相關理解：{e(context_error)}</p>')
     shown = set()
     for step in steps:
         background = step['guide']
         shown.add((str(background['item_id']), str(background['version_id'])))
-        parts.append(f'<details class="background-item"><summary>{e(background["title"])}</summary><p>{e(step["reason"])}</p>'
+        archive.append(f'<details class="background-item"><summary>{e(background["title"])}</summary><p>{e(step["reason"])}</p>'
                      f'<h3>先補這個想法</h3><p>{e(background["mechanism"])}</p><h3>用例子看</h3><p>{e(background["example"])}</p>'
                      + citations(background['evidence'], safe_href)
                      + f'<a class="text-action" href="{e(reading_url(background["item_id"],background["version_id"]))}">深入讀這篇 →</a></details>')
@@ -398,36 +491,36 @@ def detail(item, version, context, service, reading, csrf, safe_href, *, error='
                    if source['item_id'] != item_id and source['excerpts']
                    and (str(source['item_id']), str(source['version_id'])) not in shown]
     for background in backgrounds[:3]:
-        parts.append(f'<details class="background-item"><summary>{e(background["title"])}</summary>'
+        archive.append(f'<details class="background-item"><summary>{e(background["title"])}</summary>'
                      '<p class="meta">公開原文的閱讀建議，尚未生成教案；詞彙命中不代表作者引用關係。</p>'
                      f'<p>{e(background["reason"])}</p><p class="meta">固定版本 {e(background["label"])} · '
                      f'{e(SCOPE[background["scope"]])} · 僅列出已取得的相關片段</p>')
         for excerpt in background['excerpts']:
             href = reading_url(background['item_id'], background['version_id'], excerpt['anchor'])
-            parts.append(f'<blockquote><p>{e(excerpt["quote"])}</p>'
+            archive.append(f'<blockquote><p>{e(excerpt["quote"])}</p>'
                          f'<a href="{e(href)}">回到固定版本原文 #{e(excerpt["anchor"])}</a>'
                          f' · <a href="{safe_href(excerpt["source_url"])}" rel="noopener noreferrer">出版者來源</a></blockquote>')
             if excerpt.get('quality_note'):
-                parts.append(f'<p class="meta">{e(excerpt["quality_note"])}</p>')
-        parts.append('</details>')
+                archive.append(f'<p class="meta">{e(excerpt["quality_note"])}</p>')
+        archive.append('</details>')
     if not steps and not backgrounds and public_context is not None:
-        parts.append('<p>目前沒有足夠原文能推薦先備教材。先從本篇的問題與方法讀起。</p>')
+        archive.append('<p>目前沒有足夠原文能推薦先備教材。先從本篇的問題與方法讀起。</p>')
     for comparison in context.get('journey',{}).get('comparisons',[]):
-        parts.append(f'<details><summary>{e(comparison["title"])}</summary><p>{e(comparison["text"])}</p><p class="meta">策展跨篇比較，仍需核對。</p></details>')
+        archive.append(f'<details><summary>{e(comparison["title"])}</summary><p>{e(comparison["text"])}</p><p class="meta">策展跨篇比較，仍需核對。</p></details>')
     related = [p for p in (public_context or {}).get('saved_learning', []) if p['item_id'] != item_id]
     if related:
-        parts.append('<details class="prior-understanding" data-private><summary>你之前留下的理解</summary><p class="meta">只在你的知識庫顯示，不送給模型。</p>')
+        archive.append('<details class="prior-understanding" data-private><summary>你之前留下的理解</summary><p class="meta">只在你的知識庫顯示，不送給模型。</p>')
         for p in related[:3]:
-            parts.append(f'<h3><a href="{e(reading_url(p["item_id"],p["version_id"],"progress-"+str(p["id"])))}">{e(p["title"])}</a></h3>'
+            archive.append(f'<h3><a href="{e(reading_url(p["item_id"],p["version_id"],"progress-"+str(p["id"])))}">{e(p["title"])}</a></h3>'
                          f'<p class="prose">{e(p["understanding"])}</p><p class="prose">{e(p["questions"])}</p>')
-        parts.append('</details>')
+        archive.append('</details>')
     if context.get('notes'):
-        parts.append('<details class="prior-understanding" data-private><summary>相關原文的私人筆記</summary>')
+        archive.append('<details class="prior-understanding" data-private><summary>相關原文的私人筆記</summary>')
         for note in context['notes']:
-            parts.append(f'<p class="prose">{e(note["text"])}</p><a href="{e(note["reading_url"])}">回到筆記段落</a>')
-        parts.append('</details>')
-    parts.append('</details></section>')
-    parts.append('<section id="panel-original" class="room-pane room-source" data-reader-panel="original" data-room-source '
+            archive.append(f'<p class="prose">{e(note["text"])}</p><a href="{e(note["reading_url"])}">回到筆記段落</a>')
+        archive.append('</details>')
+    archive.append('</details></div>')
+    parts.append('<section id="panel-original" class="room-pane room-source" data-reader-panel="original" data-room-source hidden '
                  'aria-label="固定版本原文" tabindex="0">'
                  '<header class="room-source-header"><h2>固定版本原文</h2>'
                  '<button class="room-tool room-focus" type="button" data-room-focus aria-pressed="false">專心讀原文</button>'
@@ -444,14 +537,23 @@ def detail(item, version, context, service, reading, csrf, safe_href, *, error='
         parts.append(f'<form method="post" action="/items/{item_id}/fetch" data-busy="正在取得同版原文…">{base}'
                      '<button class="button secondary" type="submit">取得全文與圖表</button></form>')
     parts.append(source_outline(version['blocks']))
+    by_paragraph = {}
+    for row in figures:
+        if row['paragraph']:
+            by_paragraph.setdefault(row['paragraph'], []).append(_figure_link(row))
     for b in version['blocks']:
         parts.append(f'<section class="source-paragraph" id="{e(b["anchor"])}" tabindex="-1" data-position data-anchor="{e(b["anchor"])}">'
                      f'<p class="prose">{e(b["text"])}</p><a class="source-link" href="{safe_href(b.get("source_url") or version["source_url"])}" '
-                     f'rel="noopener noreferrer">原文 #{e(b["anchor"])}</a></section>')
+                     f'rel="noopener noreferrer">原文 #{e(b["anchor"])}</a>'
+                     + ''.join(by_paragraph.get(b['anchor'], ())) + '</section>')
     if visual_source:
         parts.append(f'<section id="figures" class="visual-evidence" tabindex="-1" data-visual-evidence="{e(visual_source)}">'
                      '<h2>原文圖表</h2><p class="meta" data-visual-status role="status">正在從這個版本找圖表…</p>'
-                     '<div data-visual-cards></div>')
+                     '<div data-visual-cards></div>'
+                     '<noscript><p>此處需要 JavaScript 才能顯示圖表。'
+                     f'<a href="{e(visual_source)}" rel="noopener noreferrer">核對同版出版者原文 ↗</a>'
+                     f' <a href="{e(pdf)}" rel="noopener noreferrer">核對同版出版者 PDF ↗</a>'
+                     '</p></noscript>')
         if has_hive_guide:
             parts.append(f'<p class="meta">原圖與表格取自 Haozhen Zhang 等人的 '
                          f'<a href="{e(visual_source)}" rel="noopener noreferrer">HiVe-Mem v1 原文 ↗</a>，'
@@ -459,25 +561,28 @@ def detail(item, version, context, service, reading, csrf, safe_href, *, error='
         parts.append('</section><div data-visual-excerpts' + (' data-hive-excerpts' if has_hive_guide else '') + '></div>')
     if not version['blocks']:
         parts.append('<p class="notice">尚無可在這裡定位的正文段落。可由上方連結閱讀出版者原文。</p>')
-    parts.append('</section></div><details class="room-fold room-notes" data-room-notes data-private>'
-                 '<summary>我的理解與私人筆記</summary><section id="panel-notes" data-reader-panel="notes">')
+    parts.append('</section></div><details class="room-fold room-notes" data-room-notes data-private open>'
+                 '<summary>留一句</summary><section id="panel-notes" data-reader-panel="notes">')
     reflection = form.get('understanding', state['reflection'] if state['revision'] else previous.get('understanding',''))
     questions = form.get('questions', state['open_questions'] if state['revision'] else previous.get('questions',''))
     summary = reading.suggest_summary(item_id, version_id)
     if not summary['understanding'] and guide:
         summary = {'record_id':None, 'understanding':guide['mechanism']+'\n\n'+guide['connections'], 'questions':guide['limitations']}
-    parts.append('<h2>把想法留給下次的自己</h2><p>草稿自動保存在你的知識庫；「留下這份理解」會保留一份確認紀錄。讀過或保存都不等於已掌握。</p>')
-    if summary['understanding']:
-        parts.append('<details class="summary-preview"><summary>這次教學的整理稿，可檢查後採用</summary>'
-                     f'<p class="prose" id="summary-suggestion">{e(summary["understanding"])}</p>'
-                     '<button type="button" class="button secondary" data-use-summary>將摘要加入我的理解</button>'
-                     '<p class="meta">從已保存教材摘錄；不是對你的理解程度作判定。</p></details>')
     parts.append(f'<form id="study-save" method="post" action="/items/{item_id}/progress" data-busy="正在留下這份理解…">{base}'
                  f'{hidden("request_id",form.get("request_id") if "understanding" in form else secrets.token_urlsafe(24))}'
                  f'{hidden("record_id",form.get("record_id", latest["id"] if latest else ""))}'
-                 f'<label for="reflection">我的理解</label><textarea id="reflection" name="understanding" data-draft="reflection" maxlength="8000" rows="8">{e(reflection)}</textarea>'
-                 f'<label for="open-questions">還想弄懂的事</label><textarea id="open-questions" name="questions" data-draft="open_questions" maxlength="8000" rows="4">{e(questions)}</textarea>'
-                 '<button class="button" type="submit">留下這份理解</button></form>')
+                 f'<label class="room-field-label" for="reflection">我的理解</label>'
+                 f'<textarea id="reflection" name="understanding" data-draft="reflection" maxlength="8000" rows="2" '
+                 f'placeholder="我現在看懂的是…">{e(reflection)}</textarea>'
+                 f'<details class="room-optional-question"{" open" if questions else ""}><summary>添一個待查問題</summary>'
+                 f'<label class="room-field-label" for="open-questions">待查問題</label><textarea id="open-questions" '
+                 f'name="questions" data-draft="open_questions" maxlength="8000" rows="2" placeholder="我還想核對…">{e(questions)}</textarea></details>'
+                 '<div class="room-notes-actions"><button class="button" type="submit">留下這份理解</button>'
+                 '<span class="meta">草稿與閱讀位置會自動保存</span></div></form>')
+    if summary['understanding']:
+        parts.append('<details class="summary-preview"><summary>查看先前教材的整理稿</summary>'
+                     f'<p class="prose" id="summary-suggestion">{e(summary["understanding"])}</p>'
+                     '<button type="button" class="button secondary" data-use-summary>將摘要加入我的理解</button></details>')
     for p in progress:
         parts.append(f'<details id="progress-{p["id"]}" class="saved-understanding" data-position><summary>已留下的理解 · {e(p["created_at"][:16].replace("T"," "))}</summary>'
                      f'<p class="prose">{e(p["understanding"])}</p><p class="prose">{e(p["questions"])}</p>')
@@ -491,7 +596,9 @@ def detail(item, version, context, service, reading, csrf, safe_href, *, error='
             continue
         parts.append(f'<details id="note-{e(n["id"])}" tabindex="-1"><summary>先前的段落筆記 · {e(n["anchor"])}</summary>'
                      f'<p class="prose">{e(n["text"])}</p></details>')
-    parts.append('</section></details><aside class="conversation room-drawer" id="conversation" data-room-drawer hidden '
+    parts.append('</section></details>')
+    parts.extend(archive)
+    parts.append('<aside class="conversation room-drawer" id="conversation" data-room-drawer hidden '
                  'data-position aria-label="追問與沉澱">'
                  '<header class="room-drawer-header"><button class="room-tool" type="button" '
                  'data-room-close aria-label="收起追問">收起追問</button></header>')
@@ -552,7 +659,8 @@ def detail(item, version, context, service, reading, csrf, safe_href, *, error='
         link = f' <a href="{e(original_location)}">回到原工作</a>' if original_location else ''
         parts.append(f'<p class="notice warning">{e(availability["reason"])}{link}</p>')
     parts.append('</details></aside>'
-                 f'<details class="reading-details"><summary>版本、來源與進階管理</summary><p>本篇版本 {e(version["label"])}；抓取時間 {e(version["fetched_at"])}。</p>'
+                 '<details class="reading-details"><summary>版本、來源與進階管理</summary>'
+                 f'<p>{e(title)}</p><p>版本 {e(version["label"])} · 抓取時間 {e(version["fetched_at"])}</p>'
                  f'<a href="/items/{item_id}?version={e(version_id)}&amp;view=manage">查看完整來源、操作收據及管理表單</a></details></article>')
     if context['focal'].get('source_id'):
         parts.append(f'<p class="meta"><a href="/library/{e(context["focal"]["source_id"])}">這篇在知識庫中的來源卡</a></p>')

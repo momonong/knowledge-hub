@@ -51,6 +51,7 @@ PYTHON_314_DOC_URL = "https://docs.python.org/3.14/whatsnew/3.14.html"
 
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024  # 2 MiB
 MAX_PDF_RESPONSE_BYTES = 20 * 1024 * 1024
+MAX_IMAGE_RESPONSE_BYTES = 8 * 1024 * 1024
 DEFAULT_TIMEOUT = 15.0
 ARXIV_MIN_INTERVAL = 3.0
 
@@ -58,7 +59,7 @@ _ARXIV_ID_PART = r"(?:[0-9]{4}\.[0-9]{4,5}|[a-z\-]+(?:\.[A-Z]{2})?/[0-9]{7})"
 ARXIV_HTML_PATH_RE = re.compile(rf"^/html/({_ARXIV_ID_PART})v([1-9]\d*)$")
 ARXIV_PDF_PATH_RE = re.compile(rf"^/pdf/{_ARXIV_ID_PART}v[1-9][0-9]{{0,8}}$")
 ARXIV_ABS_PATH_RE = re.compile(rf"^/abs/{_ARXIV_ID_PART}$")
-ARXIV_ASSET_PATH_RE = re.compile(rf"^/html/{_ARXIV_ID_PART}v[1-9]\d*/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]{{0,95}}/)*[A-Za-z0-9_-][A-Za-z0-9_.-]{{0,120}}\.(?:png|jpe?g|webp|svg)$")
+ARXIV_ASSET_PATH_RE = re.compile(rf"^/html/{_ARXIV_ID_PART}v[1-9]\d*/(?:[A-Za-z0-9_-][A-Za-z0-9_.-]{{0,95}}/)*[A-Za-z0-9_-][A-Za-z0-9_.-]{{0,120}}\.(?i:png|jpe?g|webp|svg)$")
 ARXIV_ABS_URL_RE = re.compile(
     rf"^https?://(?:export\.)?arxiv\.org/abs/({_ARXIV_ID_PART})(?:v([1-9][0-9]{{0,8}}))?$"
 )
@@ -215,11 +216,11 @@ def validate_fetch_url(url: str) -> str:
             pass
 
     if parsed.netloc == "arxiv.org" and not parsed.query:
-        if (ARXIV_HTML_PATH_RE.fullmatch(parsed.path)
-                or (len(url) <= 512 and ARXIV_ASSET_PATH_RE.fullmatch(parsed.path))):
+        if ARXIV_HTML_PATH_RE.fullmatch(parsed.path):
             return url
         if url == 'https://arxiv.org' + parsed.path and (
-                ARXIV_PDF_PATH_RE.fullmatch(parsed.path) or ARXIV_ABS_PATH_RE.fullmatch(parsed.path)):
+                ARXIV_PDF_PATH_RE.fullmatch(parsed.path) or ARXIV_ABS_PATH_RE.fullmatch(parsed.path)
+                or (len(url) <= 512 and ARXIV_ASSET_PATH_RE.fullmatch(parsed.path))):
             return url
 
     if (parsed.netloc, parsed.path) == ("export.arxiv.org", "/api/query"):
@@ -233,13 +234,16 @@ def validate_fetch_url(url: str) -> str:
 
 def fetch_response_limit(url: str) -> int:
     validated = urlsplit(validate_fetch_url(url))
-    if validated.netloc == 'arxiv.org' and ARXIV_PDF_PATH_RE.fullmatch(validated.path):
-        return MAX_PDF_RESPONSE_BYTES
+    if validated.netloc == 'arxiv.org':
+        if ARXIV_PDF_PATH_RE.fullmatch(validated.path):
+            return MAX_PDF_RESPONSE_BYTES
+        if ARXIV_ASSET_PATH_RE.fullmatch(validated.path):
+            return MAX_IMAGE_RESPONSE_BYTES
     return MAX_RESPONSE_BYTES
 
 
 def default_fetch(url: str) -> bytes:
-    """Bound HTTPS fetches without redirects. Fixed arXiv PDFs have their own cap."""
+    """Bound HTTPS fetches without redirects, with caps by approved source type."""
     global _last_arxiv_request_mono
     validate_fetch_url(url)
     parsed = urlsplit(url)
@@ -275,7 +279,7 @@ def _perform_https_get(url: str) -> bytes:
             "User-Agent": "KnowledgeHub/1.0 (Local Single-User Reader)",
             "Accept": ("application/pdf" if pdf else
                        "image/png, image/jpeg, image/webp, image/svg+xml"
-                       if ARXIV_ASSET_PATH_RE.fullmatch(urlsplit(url).path)
+                       if limit == MAX_IMAGE_RESPONSE_BYTES
                        else "application/json, application/atom+xml, application/rss+xml, text/html;q=0.9"),
         },
         method="GET",

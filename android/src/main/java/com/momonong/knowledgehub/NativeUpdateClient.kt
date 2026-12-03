@@ -13,7 +13,7 @@ import java.security.MessageDigest
 
 internal const val NATIVE_UPDATE_PACKAGE = "com.momonong.knowledgehub"
 internal const val NATIVE_UPDATE_MIME = "application/vnd.android.package-archive"
-private const val RELEASE_URL = "${SitePolicy.HOME}android-release.json"
+private const val RELEASE_URL = "${SitePolicy.OFFICIAL_HOME}android-release.json"
 private const val MAX_RELEASE_BYTES = 16 * 1024
 private const val MAX_APK_BYTES = 256L * 1024 * 1024
 private const val LIMIT_MESSAGE = "更新檔的大小與發布資訊不符。"

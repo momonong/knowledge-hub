@@ -15,11 +15,8 @@
   };
   const reader = document.querySelector('[data-reader]');
   const csrf = document.querySelector('#page-csrf')?.value;
-  if (!document.documentElement?.hasAttribute?.('data-native-reader')) {
-    document.querySelectorAll('[data-daily-evidence]').forEach(details => { details.open = true; });
-  }
   function panelLabel(panel) {
-    const number = panel.caption.match(/^(?:Figure|Fig\.|Table)\s+(\d+[a-z]?)/i)?.[1];
+    const number = panel.caption.match(/^(?:Figure|Fig\.?|Table|圖|表)\s*([a-z]?\d+(?:\.\d+)*(?:[a-z]|\s*\([a-z]\))?|[ivxlcdm]+)(?=[:：.\s]|$)/i)?.[1];
     return number ? (panel.kind === 'table' ? '表 ' : '圖 ') + number : '';
   }
 
@@ -60,6 +57,52 @@
       a.rel = 'noopener noreferrer';
       return a;
     };
+    const pdf = source.replace('/html/', '/pdf/');
+    const pdfLink = (parent, page) => {
+      const a = add(parent, 'a', page ? '核對出版者 PDF 第 ' + page + ' 頁 ↗' : '核對同版出版者 PDF ↗');
+      a.href = pdf + (page ? '#page=' + page : '');
+      a.rel = 'noopener noreferrer';
+      return a;
+    };
+    const missing = text => {
+      status.textContent = text + ' ';
+      pdfLink(status);
+    };
+    function bindFigures(rows) {
+      if (!Array.isArray(rows)) return new Map();
+      const byAnchor = new Map();
+      const groups = new Map(['method', 'results'].map(role => [role, []]));
+      reader.querySelectorAll('[data-figure-link]').forEach(node => node.remove());
+      const inline = (parent, row) => {
+        const line = add(parent, 'p');
+        line.className = 'figure-reading-link';
+        line.dataset.figureLink = row.anchor;
+        add(line, 'a', row.label).href = '#kh-visual-' + encodeURIComponent(row.anchor);
+        add(line, 'span', '看圖重點 · ' + row.focus);
+      };
+      for (const row of rows) {
+        if (!groups.has(row.role) || !/^[A-Za-z0-9_.:-]{1,128}$/.test(row.anchor)) continue;
+        byAnchor.set(row.anchor, row);
+        groups.get(row.role).push(row);
+        const paragraph = document.getElementById(row.paragraph);
+        if (paragraph?.matches('#panel-original .source-paragraph')) inline(paragraph, row);
+      }
+      for (const [role, entries] of groups) {
+        const group = reader.querySelector('[data-figure-group="' + role + '"]');
+        if (!group) continue;
+        group.replaceChildren();
+        if (!entries.length) continue;
+        inline(group, entries[0]);
+        if (entries.length > 1) {
+          const more = add(group, 'details');
+          more.className = 'figure-more';
+          add(more, 'summary', '另有 ' + (entries.length - 1) + ' 項圖表');
+          entries.slice(1).forEach(row => inline(more, row));
+        }
+      }
+      if (byAnchor.size) reader.querySelector('[data-find-figures]')?.remove();
+      return byAnchor;
+    }
     try {
       const response = await fetch(endpoint(''), {credentials:'same-origin', cache:'no-store'});
       if (response.status === 401) {
@@ -69,28 +112,28 @@
       if (!response.ok) throw new Error('visual request failed');
       const result = await response.json();
       if (result.state === 'unavailable') {
-        status.textContent = '這一版的圖表暫時無法擷取。你可以先讀正文或開啟同版 PDF。';
+        missing('這一版尚未取得可顯示的圖表。');
         return;
       }
       if (result.source !== source || !Array.isArray(result.panels)) throw new Error('Unexpected edition');
       const panels = result.panels;
       if (!panels.length) {
-        status.textContent = '這個 HTML 版本沒有可辨識的圖表區塊，可對照同版 PDF。';
+        missing('這個 HTML 版本沒有可辨識的圖表區塊。');
         return;
       }
       const tables = panels.filter(panel => panel.kind === 'table').length;
+      const readings = bindFigures(result.reading_links);
       const isPdfPage = panel => panel.representation === 'pdf_page' && Number.isInteger(panel.page_number) && panel.page_number > 0;
-      const captionOnly = panels.filter(panel => !panel.images.length && !panel.rows.length && !isPdfPage(panel)).length;
+      const unavailable = panels.filter(panel => !panel.images.length && !panel.rows.length && !isPdfPage(panel)).length;
       status.textContent = `找到 ${panels.length - tables} 張圖、${tables} 張表。選一項開始讀。` +
-        (captionOnly ? ` 其中 ${captionOnly} 項可讀圖說，內容請對照原文。` : '') +
+        (unavailable ? ` 其中 ${unavailable} 項無法直接顯示，請對照同版原文。` : '') +
         (panels.some(isPdfPage) ? ' 由 PDF 圖說定位，展開後可看整頁版面。' : '') +
         (result.truncated ? '已達擷取上限，其餘請看原文。' : '');
-      let figuresSeen = 0, tablesSeen = 0;
       panels.forEach((panel, index) => {
-        const isTable = panel.kind === 'table';
-        const label = panelLabel(panel)
-          || (isTable ? '表 ' + (tablesSeen + 1) : '圖 ' + (figuresSeen + 1));
-        if (isTable) tablesSeen += 1; else figuresSeen += 1;
+        const reading = readings.get(panel.anchor);
+        const label = reading?.label || panelLabel(panel) || (panel.kind === 'table' ? '未編號表' : '未編號圖');
+        const publisherAnchor = panel.publisher_anchor ?? panel.anchor;
+        const publisherPanelLink = (parent, text) => link(parent, text, publisherAnchor);
         const card = add(cards, 'details');
         card.className = 'visual-card';
         if (panel.anchor) {
@@ -101,6 +144,15 @@
         add(card, 'summary', panel.guide ? label + '　' + panel.guide.title : label);
         const body = add(card, 'div');
         body.className = 'visual-card-body';
+        const focus = reading?.focus || '先讀同版圖說，再核對圖表標籤。';
+        add(body, 'p', '看圖重點 · ' + focus).className = 'figure-focus';
+        if (reading?.focus_quote && !panel.caption.includes(reading.focus_quote)) {
+          const quote = add(body, 'p', '原文摘句 · ' + reading.focus_quote);
+          quote.className = 'meta';
+        }
+        const page = isPdfPage(panel) ? panel.page_number : panel.pdf_origin?.page_number;
+        const pageOrigin = isPdfPage(panel) ? panel.page_url : panel.pdf_origin?.page_url;
+        const verifiedPage = Number.isInteger(page) && page > 0 && pageOrigin === pdf + '#page=' + page ? page : null;
         const native = panel.pdf_origin?.anchor;
         if (native && native !== panel.anchor && !document.getElementById('kh-visual-' + native)) {
           const alias = add(body,'span');
@@ -113,19 +165,37 @@
           const showImages = () => {
             if (!card.open) return;
             card.removeEventListener('toggle', showImages);
-            const urls = isPdfPage(panel) ? [endpoint('/pdf/' + panel.page_number)]
-              : panel.images.map((_, assetIndex) => endpoint(`/${index}/${assetIndex}`));
-            urls.forEach((url, assetIndex) => {
+            const render = (url, alt, failed) => {
+              const pending = add(media, 'span', '正在載入' + label + '…');
+              pending.setAttribute('role', 'status');
               const img = add(media, 'img');
-              img.alt = label + ' ' + (panel.guide?.title || panel.caption) + (panel.images.length > 1 ? `（${assetIndex + 1}）` : '');
-              if (isPdfPage(panel)) img.alt = `論文第 ${panel.page_number} 頁原貌，包含 ${label}`;
+              img.hidden = true;
+              img.alt = alt;
               img.decoding = 'async';
-              img.addEventListener('error', () => {
-                img.remove();
-                if (isPdfPage(panel)) add(media,'p','原頁預覽暫時無法載入，可用下方連結開啟出版者 PDF。');
-                else link(media, '原圖暫時無法載入，回到出版者圖表 ↗', panel.anchor);
-              }, {once:true});
+              img.addEventListener('load', () => { pending.remove(); img.hidden = false; }, {once:true});
+              img.addEventListener('error', () => { pending.remove(); img.remove(); failed(); }, {once:true});
               img.src = url;
+            };
+            let pageRequested = false;
+            const renderPage = () => {
+              if (pageRequested || !verifiedPage) return;
+              pageRequested = true;
+              render(endpoint('/pdf/' + verifiedPage), '論文第 ' + verifiedPage + ' 頁原貌，包含 ' + label, () => {
+                const note = add(media, 'p', '原頁預覽暫時無法載入。 ');
+                pdfLink(note, verifiedPage);
+              });
+            };
+            if (isPdfPage(panel)) renderPage();
+            else panel.images.forEach((_, assetIndex) => {
+              const absent = () => {
+                const note = add(media, 'p', (panel.images.length > 1 ? '子圖 ' + (assetIndex + 1) + ' · ' : '')
+                  + (verifiedPage ? '原圖未就緒，可對照同版 PDF 原頁。 ' : '原圖尚未取得。 '));
+                publisherPanelLink(note, '核對出版者圖表 ↗');
+                renderPage();
+              };
+              if (panel.asset_states?.[assetIndex] === 'missing') absent();
+              else render(endpoint('/' + index + '/' + assetIndex),
+                label + ' ' + (panel.guide?.title || panel.caption), absent);
             });
           };
           card.addEventListener('toggle', showImages);
@@ -148,43 +218,33 @@
           });
         }
         if (panel.caption) add(body, 'p', panel.caption).className = 'visual-caption';
-        if (!panel.images.length && !panel.rows.length && !isPdfPage(panel)) add(body, 'p', '這一項只取得圖說，圖或表請回原文核對。');
+        if (!panel.images.length && !panel.rows.length && !isPdfPage(panel)) {
+          add(body, 'p', panel.caption ? '目前只能閱讀圖說。請開啟同版出版者原文或 PDF 核對圖表。'
+            : '圖表和圖說尚未取得。請從同版出版者原文或 PDF 核對。');
+        } else if (panel.image_cells && panel.rows.length) {
+          add(body, 'p', '此表含無法在這裡顯示的圖片儲存格。請到同版出版者原文或 PDF 核對完整表格。');
+        }
         if (panel.truncated) add(body, 'p', '這一項超過擷取上限，完整內容請看原文。');
         add(body, 'h3', '這樣讀');
         const steps = add(body, 'ol');
         panel.steps.forEach(step => add(steps, 'li', step));
-        if (panel.references.length) {
-          const refs = add(body, 'details');
-          add(refs, 'summary', '看作者在正文怎麼解釋');
-          panel.references.forEach(ref => {
-            const quote = add(refs, 'blockquote');
-            add(quote, 'p', ref.text);
-            link(quote, '回到引用段落 ↗', ref.anchor);
-          });
-        }
         const actions = add(body, 'div'); actions.className = 'visual-actions';
-        let localAnchor = [...panel.references.map(ref => ref.anchor), panel.guide?.section_anchor,
-          isPdfPage(panel) && 'page-' + panel.page_number]
-          .find(id => id && document.getElementById(id)?.closest('#panel-original'));
-        const excerpts = reader.querySelector('[data-visual-excerpts]');
-        if (!localAnchor && panel.references.length && excerpts) {
-          const excerpt = add(excerpts, 'section');
-          localAnchor = excerpt.id = (panel.guide ? 'hive-citation-' : 'visual-citation-') + (panel.anchor || index);
-          add(excerpt, 'h3', label + ' · 作者的解釋');
-          for (const ref of panel.references) {
-            add(excerpt, 'blockquote', ref.text);
-            link(excerpt, '在出版者原文看這一段 ↗', ref.anchor);
-          }
+        const state = reading?.reference_state;
+        const target = document.getElementById(reading?.reference_anchor);
+        const local = target?.matches('#panel-original .source-paragraph');
+        if (local && (state === 'linked' || state === 'page_only')) {
+          const original = add(actions, 'a', state === 'linked' ? '在這頁對照正文' : '在這頁對照 PDF 原文');
+          original.href = '#' + encodeURIComponent(reading.reference_anchor);
+        } else if (state === 'publisher_only' && reading.publisher_paragraph) {
+          link(actions, '到出版者原文看引用段落 ↗', reading.publisher_paragraph);
+          add(actions, 'span', '引用段落請在出版者原文核對。').className = 'meta';
+        } else {
+          add(actions, 'span', '正文未找到可確認的引用段落。').className = 'meta';
         }
-        if (localAnchor) {
-          const original = add(actions, 'a', '在這頁對照正文');
-          original.href = '#' + encodeURIComponent(localAnchor);
+        if (!isPdfPage(panel) || (native && publisherAnchor)) {
+          publisherPanelLink(actions, publisherAnchor ? '在出版者原文看此圖表 ↗' : '在出版者原文核對圖表 ↗');
         }
-        if (isPdfPage(panel)) {
-          const original = add(actions,'a',`開啟原版 PDF 第 ${panel.page_number} 頁 ↗`);
-          original.href = source.replace('/html/', '/pdf/') + '#page=' + panel.page_number;
-          original.rel = 'noopener noreferrer';
-        } else link(actions, '在出版者原文看此圖表 ↗', panel.anchor);
+        pdfLink(actions, verifiedPage);
         if (panel.guide) add(body, 'p', panel.guide.question).className = 'visual-selfcheck';
         const question = add(body, 'button', panel.guide ? '追問這個問題' : '用這項圖表提問');
         question.type = 'button'; question.className = 'text-action';
@@ -197,7 +257,7 @@
       cards.querySelector('details')?.setAttribute('open', '');
       return panels;
     } catch (_) {
-      status.textContent = '圖表暫時無法載入，正文仍可閱讀。也可以開啟同版 PDF。';
+      missing('圖表目錄暫時無法載入。');
     }
   }
 
@@ -220,13 +280,17 @@
     let restoringPosition = Boolean(anchor);
     const room = 'readingRoom' in reader.dataset;
     const desktop = room && window.matchMedia('(min-width: 940px)');
+    const navigation = room && reader.querySelector('.room-navigation');
+    const workspace = room && reader.querySelector('.room-panes');
     const notes = room && reader.querySelector('[data-room-notes]');
     const drawer = room && reader.querySelector('[data-room-drawer]');
     const question = reader.querySelector('#followup');
     const evidence = reader.querySelector('[data-visual-evidence]');
     const asks = room ? [...reader.querySelectorAll('[data-room-ask]')] : [];
+    const narrowOffsets = new Map();
     let workspaceTab = tab === 'original' ? 'original' : 'lesson';
     let drawerReturn, highlighted, highlightedRow, pendingVisual;
+    let visualRequest, guidePanels = [];
     let visualsLoading = Boolean(evidence);
     const setDrawer = (open, focusQuestion = false, restoreFocus = true) => {
       if (!drawer) return;
@@ -298,16 +362,30 @@
     };
     function showTab(value, remember = true) {
       tab = ['lesson','original','notes'].includes(value) ? value : 'lesson';
+      const narrowSwitch = room && !desktop.matches && tab !== 'notes' && tab !== workspaceTab;
+      let previousOffset = 0;
+      if (narrowSwitch) {
+        // Both panels use the document scroller on narrow screens.
+        const bounds = workspace.getBoundingClientRect();
+        const navBottom = navigation.getBoundingClientRect().bottom;
+        previousOffset = Math.max(0, navBottom - bounds.top);
+        if (bounds.bottom > navBottom) narrowOffsets.set(workspaceTab, previousOffset);
+      }
       if (tab !== 'notes') workspaceTab = tab;
       if (room && tab === 'notes') notes.open = true;
       if (room && tab === 'lesson' && reader.hasAttribute('data-room-focused')) {
         reader.querySelector('[data-room-focus]').click();
       }
       if (tab !== 'lesson') reader.querySelectorAll('video[data-film]').forEach(video => video.pause());
+      const sourceOpen = room && workspaceTab === 'original';
+      if (room) {
+        reader.toggleAttribute('data-source-open', sourceOpen);
+        navigation.querySelector('.room-tabs').setAttribute('role', desktop.matches ? 'group' : 'tablist');
+      }
       reader.querySelectorAll('[data-reader-panel]').forEach(el => {
         if (!room) {el.hidden = el.dataset.readerPanel !== tab; return;}
         if (el.dataset.readerPanel === 'notes') return;
-        el.hidden = !desktop.matches && el.dataset.readerPanel !== workspaceTab;
+        el.hidden = el.dataset.readerPanel === 'original' ? !sourceOpen : !desktop.matches && sourceOpen;
         if (desktop.matches) {
           el.removeAttribute('role');
           el.removeAttribute('aria-labelledby');
@@ -318,10 +396,32 @@
       });
       reader.querySelectorAll('[data-tab-button]').forEach(el => {
         const active = el.dataset.tabButton === (room ? workspaceTab : tab);
-        el.setAttribute('aria-selected', String(active));
-        el.tabIndex = active ? 0 : -1;
+        if (desktop?.matches) {
+          el.removeAttribute('role');
+          el.removeAttribute('aria-selected');
+          el.setAttribute('aria-pressed', String(active));
+          el.tabIndex = 0;
+        } else {
+          el.setAttribute('role', 'tab');
+          el.setAttribute('aria-selected', String(active));
+          el.removeAttribute('aria-pressed');
+          el.tabIndex = active ? 0 : -1;
+        }
       });
-      if (remember) {pendingVisual = null; anchor = ''; schedule();}
+      if (sourceOpen) ensureVisuals();
+      if (remember) {
+        pendingVisual = null;
+        anchor = '';
+        if (narrowSwitch) {
+          const nextOffset = narrowOffsets.get(workspaceTab) || 0;
+          if (previousOffset || nextOffset) {
+            restoringPosition = false;
+            const top = workspace.getBoundingClientRect().top - navigation.offsetHeight + nextOffset;
+            window.scrollBy({top, behavior:'instant'});
+          }
+        }
+        schedule();
+      }
     }
     function markEvidence(target, quote) {
       highlighted?.classList.remove('room-highlight');
@@ -364,7 +464,7 @@
     function landOn(target, panel, focus) {
       requestAnimationFrame(() => {
         if (focus) target.focus({preventScroll:true});
-        if (room && desktop.matches && panel && panel.dataset.readerPanel !== 'notes') {
+        if (desktop?.matches && reader.hasAttribute('data-source-open') && panel?.classList.contains('room-pane')) {
           const bounds = panel.getBoundingClientRect();
           if (focus && (bounds.top < 0 || bounds.top >= innerHeight)) panel.scrollIntoView({block:'start'});
           panel.scrollTop += target.getBoundingClientRect().top - panel.getBoundingClientRect().top - 14;
@@ -388,11 +488,12 @@
       const target = (room && located.closest('.visual-card')) || located;
       const panel = target.closest('[data-reader-panel]');
       if (panel) showTab(panel.dataset.readerPanel, false);
+      else if (room && target.closest('[data-reading-archive]')) showTab('lesson', false);
       if (drawer?.contains(target)) setDrawer(true);
       const original = room && panel?.dataset.readerPanel === 'original';
       if (original && focus) setDrawer(false, false, false);
       for (let p = target; p && p !== reader; p = p.parentElement) if (p.tagName === 'DETAILS') p.open = true;
-      if (original) markEvidence(target, quote);
+      if (original && target !== evidence) markEvidence(target, quote);
       if (target.hasAttribute('data-position') && target.id) {
         restoringPosition = true;
         if (remember && target.id !== anchor) {anchor = target.id; schedule();}
@@ -412,7 +513,9 @@
       if (!video) return false;
       showTab('lesson', false);
       const film = video.closest('details');
-      film.open = true;
+      for (let group = film; group && group !== reader; group = group.parentElement) {
+        if (group.tagName === 'DETAILS') group.open = true;
+      }
       const seek = () => {video.currentTime = Math.min(Number(match[2]), video.duration);};
       if (video.readyState >= 1) seek();
       else video.addEventListener('loadedmetadata', seek, {once:true});
@@ -421,6 +524,10 @@
     }
     if (room) {
       desktop.addEventListener('change', () => showTab(tab, false));
+      const updateNavigationHeight = () => document.documentElement.style.setProperty(
+        '--room-navigation-height', navigation.offsetHeight + 'px');
+      updateNavigationHeight();
+      new ResizeObserver(updateNavigationHeight).observe(navigation);
       const focusSource = reader.querySelector('[data-room-focus]');
       focusSource?.addEventListener('click', () => {
         const active = reader.toggleAttribute('data-room-focused');
@@ -490,7 +597,8 @@
         const all = [...reader.querySelectorAll('[data-tab-button]')];
         const next = event.key === 'Home' ? all[0] : event.key === 'End' ? all.at(-1) :
           all[(all.indexOf(button) + (event.key === 'ArrowRight' ? 1 : all.length-1)) % all.length];
-        showTab(next.dataset.tabButton); next.focus();
+        showTab(next.dataset.tabButton);
+        next.focus({preventScroll:room && !desktop.matches});
       });
     });
     draftFields.forEach(field => field.addEventListener('input', schedule));
@@ -502,16 +610,16 @@
       if (joined.length > 8000) {say('加入後超過 8000 字；請先精簡草稿，原內容仍保留。', true);return;}
       field.value = joined; field.focus(); schedule();
     });
-    const addQuestion = prompt => {
+    function addQuestion(prompt) {
       setDrawer(true);
       const draft = [question.value.trim(), prompt].filter(Boolean).join('\n\n');
       if (draft.length > 2000) {say('問題已接近字數上限，請先精簡。',true);return;}
       question.value = draft; question.focus(); schedule();
-    };
-    let guidePanels = [];
-    if (evidence) {
+    }
+    function ensureVisuals() {
+      if (!evidence || visualRequest) return;
       const endpoint = suffix => appUrl(`/items/${reader.dataset.item}/visuals${suffix}?version=${encodeURIComponent(reader.dataset.version)}`);
-      loadVisualEvidence(evidence, endpoint, addQuestion).then(panels => {
+      visualRequest = loadVisualEvidence(evidence, endpoint, addQuestion).then(panels => {
         visualsLoading = false;
         guidePanels = panels || [];
         if (pendingVisual) {
@@ -528,6 +636,7 @@
         }
       });
     }
+    if (!room) ensureVisuals();
     reader.querySelectorAll('[data-question]').forEach(button => button.addEventListener('click', () => addQuestion(button.dataset.question)));
     reader.querySelectorAll('[data-follow-source]').forEach(button => button.addEventListener('click', () => {
       const form = reader.querySelector('[data-question-form]');
@@ -641,14 +750,17 @@
         if (submitting || restoringPosition) return;
         let column = inSidebar || inPane ? scroller : reader;
         if (room && column === reader && desktop.matches) {
-          // The document can scroll past the private sections. Each main pane tracks its own position.
-          if (notes.open && notes.getBoundingClientRect().top < innerHeight * .65) column = notes;
-          else return;
+          const noteBounds = notes.getBoundingClientRect();
+          if (notes.open && noteBounds.bottom > 24 && noteBounds.top < innerHeight * .65) column = notes;
+          else if (reader.hasAttribute('data-source-open') && workspace.getBoundingClientRect().bottom > 24) return;
         }
         const visible = [...column.querySelectorAll('[data-position]')].filter(el =>
           !el.closest('[hidden]') && (room ? el.getClientRects().length > 0 && (inSidebar || !drawer.contains(el)) :
             inSidebar || !window.matchMedia?.('(min-width:761px)').matches || !el.closest('.conversation')));
-        const bounds = inSidebar || inPane ? column.getBoundingClientRect() : {top:0, bottom:innerHeight};
+        const bounds = inSidebar || inPane ? column.getBoundingClientRect() : {
+          top: room && !desktop.matches ? navigation.getBoundingClientRect().bottom : 0,
+          bottom: innerHeight
+        };
         const start = Math.max(bounds.top, 0), end = Math.min(bounds.bottom, innerHeight);
         const nearby = visible.filter(el => {
           const rect = el.getBoundingClientRect();

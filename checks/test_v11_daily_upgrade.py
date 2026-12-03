@@ -65,10 +65,10 @@ class DailyUpgrade(unittest.TestCase):
             return FULL
         raise OSError('Test has no real network')
 
-    def request(self, app, path, fields=None):
+    def request(self, app, path, fields=None, query=""):
         env = {}
         setup_testing_defaults(env)
-        env.update(HTTP_HOST='localhost',PATH_INFO=path)
+        env.update(HTTP_HOST='localhost',PATH_INFO=path,QUERY_STRING=query)
         if fields is not None:
             body = urlencode({'csrf':self.store.get_csrf_token(),**fields}).encode()
             env.update(REQUEST_METHOD='POST',CONTENT_TYPE='application/x-www-form-urlencoded',
@@ -79,6 +79,19 @@ class DailyUpgrade(unittest.TestCase):
             result.update(status=int(status.split()[0]),headers=dict(headers))
         result['body'] = b''.join(app(env,start)).decode()
         return result
+
+    def test_archived_issue_stays_readable_after_a_new_publication(self):
+        app = create_app(self.db, fetch=self.fetch)
+        self.cache.run(lambda: [self.pick], day='2020-01-01')
+        old = self.request(app, '/', query='day=2020-01-01')
+        self.assertEqual(old['status'], 200)
+        self.assertIn('datetime="2020-01-01"', old['body'])
+        self.assertIn('回到最新一期', old['body'])
+        self.assertNotIn('今日簡報尚未發布', old['body'])
+        self.assertIn(f'datetime="{self.today}"', self.request(app, '/')['body'])
+        for query, status in [('day=2020-02-30', 400), ('day=1986-04-23',404), ('day=',400)]:
+            with self.subTest(query=query):
+                self.assertEqual(self.request(app,'/',query=query)['status'],status)
 
     def test_fetch_upgrades_brief_home_and_choices_without_replacing_the_card(self):
         self.cache.choose(self.today,self.item_id,self.version_id,'later')

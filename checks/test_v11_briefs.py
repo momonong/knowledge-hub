@@ -166,7 +166,7 @@ class ModelBriefReceipts(unittest.TestCase):
             raise ModelStreamError('first_token_timeout')
             yield
 
-        result = briefs.build_brief(self.pick, briefs.model_generator(self.config, stream), max_attempts=1)
+        result = briefs.build_brief(self.pick, briefs.model_generator(self.config, stream))
         self.assertEqual(calls, 1)
         self.assertEqual(result['state'], 'degraded')
         self.assertEqual(result['mode'], 'abstract_fallback')
@@ -284,6 +284,47 @@ class StructuredMetrics(unittest.TestCase):
         self.assertEqual(result['metrics_source']['version_id'], '7')
         self.assertEqual(len(requests), 1)
         self.assertEqual(requests[0]['metric_source']['anchor'], 'deep-ood')
+
+    def test_sentence_final_metric_is_verified_in_the_assigned_passage(self):
+        candidate = pick([('S2', '2 Results'), ('score',
+            'With a fixed 8 ms deadline, the refusal rate rises from 0.13 to 0.47.')])
+        expected = '固定期限的對照中，拒答比例從 0.13 升至 0.47。'
+        result, requests = self.generate(candidate, expected)
+        self.assertEqual(requests[0]['metric_source']['text'], candidate['version']['blocks'][1]['text'])
+        self.assertEqual(result['metrics_source']['presentation'], 'summary')
+        self.assertEqual(result['l2']['metrics'], expected)
+        self.assertEqual(len(requests), 1)
+
+    def test_unsupported_final_numeric_value_cannot_hide_behind_english_punctuation(self):
+        candidate = pick([('S2', '2 Results'), ('score',
+            'With a fixed 8 ms deadline, the refusal rate rises from 0.13 to 0.47.')])
+        for stop in ('。', '.'):
+            with self.subTest(stop=stop):
+                report = f'固定期限的對照中，拒答比例從 0.13 升至 0.48{stop}'
+                result, requests = self.generate(candidate, report)
+                self.assertEqual(len(requests), 2)
+                self.assertEqual(result['metrics_source']['presentation'], 'excerpt')
+                self.assertNotIn('0.48', result['l2']['metrics'])
+
+    def test_digits_in_a_format_or_version_do_not_authorize_a_reported_score(self):
+        candidate = pick([('S2', '2 Results'), ('score',
+            'With FP32 and version v2.9.7 under a fixed 8ms deadline, the refusal rate rises from 0.13 to 0.47.')])
+        for value in ('32', '2.9'):
+            with self.subTest(value=value):
+                result, _ = self.generate(candidate, f'固定期限的對照中，拒答比例從 0.13 升至 {value}。')
+                self.assertEqual(result['metrics_source']['presentation'], 'excerpt')
+        accepted = '以 FP32 在 8 毫秒期限內測試，拒答比例從 0.13 升至 0.47。'
+        result, _ = self.generate(candidate, accepted)
+        self.assertEqual(result['l2']['metrics'], accepted)
+
+    def test_previously_cached_metric_with_unsupported_final_value_shows_the_source(self):
+        quote = 'With a fixed 8 ms deadline, the refusal rate rises from 0.13 to 0.47.'
+        stale = {'state':'ready','l2':{'metrics':'相同條件下拒答比例從 0.13 升至 0.48.'},
+                 'metrics_source':{'quote':quote,'anchor':'score','presentation':'summary'},
+                 'reading_evidence':{'metrics':{'quote':quote,'anchor':'score'}}}
+        rendered = briefs.reading_detail(stale, 'metrics')
+        self.assertNotIn('0.48', rendered)
+        self.assertIn('0.47', rendered)
 
     def test_qualitative_comparisons_cannot_crowd_a_measured_result_out_of_the_model_budget(self):
         title = 'Zero-shot multilingual prompting model alignment'

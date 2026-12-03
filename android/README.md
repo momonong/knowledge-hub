@@ -37,3 +37,31 @@ python3 -B android/checks/site_fixture.py | node android/checks/verify_site_read
 ```bash
 KNOWLEDGE_HUB_SIGNING_DIR=/path/to/private/signing ./build.sh
 ```
+
+## 工作站 USB 試用包
+
+「Knowledge Hub 試用」的套件為 `com.momonong.knowledgehub.preview`，可同時安裝正式 App。試用包連到裝置上的 `http://127.0.0.1:18764/`，由 USB 的 ADB 反向連線轉到工作站的隔離服務。試用資料會寫到工作站的試用庫。
+
+準備一份包含已保存簡報的獨立測試庫，在專案根目錄啟動試用服務，並將命令中的資料庫路徑換為副本位置。
+
+```bash
+python3.12 -B -m knowledge_hub --db .local/preview.sqlite3 --port 18764 --cached-only --quiet
+```
+
+用 USB 接上 Android，於手機開啟 USB 偵錯並確認電腦授權。從 `adb devices` 取得裝置序號，將下方的 `DEVICE_SERIAL` 與 APK 路徑換為實際值。
+
+```bash
+adb devices
+adb -s DEVICE_SERIAL install /path/to/knowledge-hub-mvp.apk
+adb -s DEVICE_SERIAL reverse tcp:18764 tcp:18764
+```
+
+打開「Knowledge Hub 試用」。如有重新插拔 USB，重新執行 `reverse`，再從 App 點「重試連線」。可用 `adb -s DEVICE_SERIAL reverse --remove tcp:18764` 結束連線。
+
+要重建試用包，準備專用 PKCS#12 金鑰 `mvp.p12`（別名 `knowledge-hub-mvp`）與僅建置者可讀的 `mvp-password` 檔案。不在 Git 保存兩者。沿用同一支試用金鑰可更新先前安裝的試用包。
+
+```bash
+KNOWLEDGE_HUB_MVP_SIGNING_DIR=/path/to/private/mvp-signing ./build-mvp.sh testMvpUnitTest
+```
+
+產物位於 `build/knowledge-hub-mvp.apk`。

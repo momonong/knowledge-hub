@@ -92,6 +92,10 @@ def initialize(conn):
         conn.execute('ALTER TABLE daily_refresh ADD COLUMN format_version INTEGER NOT NULL DEFAULT 0')
 
 
+class RefreshObservationChanged(Exception):
+    """The guarded reader request no longer matches the observed day or legacy row."""
+
+
 class DailyRefresh:
     def __init__(self, store):
         self.store = store
@@ -130,7 +134,7 @@ class DailyRefresh:
                 source[field + '_taipei'] = _taipei_timestamp(source[field])
         for failure in failures:
             failure['attempted_at_taipei'] = _taipei_timestamp(failure['attempted_at'])
-        return {'timezone': TAIPEI.tzname(stamp), 'local_date': day,
+        return {'timezone': TAIPEI.tzname(stamp), 'local_date': day, 'supports_conditional_refresh': True,
                 'next_scheduled_at': cutoff.isoformat(timespec='seconds'), 'today': today,
                 'selection_day': latest, 'cards': [self._card_receipt(pick) for pick in picks[:PICK_COUNT]],
                 'sources': sources, 'recent_failures': failures}
@@ -149,6 +153,25 @@ class DailyRefresh:
     def selection(self, day, *, resolved=True):
         with self.store._connect() as conn:
             return self._read_selection(conn,day,resolved=resolved)
+
+    def edition_brief(self, item_id, version_id):
+        """Reuse only a briefing that belongs to the exact stored reading edition."""
+        with self.store._connect() as conn:
+            rows = conn.execute("""
+                SELECT payload FROM daily_brief_upgrades
+                 WHERE item_id=? AND version_id=? AND state='ready' AND payload IS NOT NULL
+                 ORDER BY (mode='model') DESC, format_version DESC, day DESC LIMIT 1
+            """, (item_id, version_id)).fetchall()
+            if not rows:
+                rows = conn.execute("""
+                    SELECT card FROM daily_cards
+                     WHERE item_id=? AND version_id=? ORDER BY day DESC LIMIT 1
+                """, (item_id, version_id)).fetchall()
+        if rows:
+            brief = json.loads(rows[0][0]).get('brief') or {}
+            if brief.get('state') == 'ready':
+                return brief
+        return None
 
     @staticmethod
     def _read_selection(conn, day, *, resolved=True):
@@ -344,12 +367,28 @@ class DailyRefresh:
                       AND attempts=? AND state='running' ''',
                              ('ready' if payload else 'failed',payload,*key,attempt))
 
-    def run(self, sync, *, force=False, day=None):
+    def run(self, sync, *, force=False, day=None, observed=None):
         day = day or self.day()
         started = now_iso()
         with self.store._connect() as conn:
             conn.execute('BEGIN IMMEDIATE')
             row = conn.execute("SELECT * FROM daily_refresh WHERE day=?", (day,)).fetchone()
+            if not force and (row is None or row['format_version'] == 0):
+                # The old publisher had no daily_cards table. Preserve a mixed
+                # database's existing publication, including non-visible rows.
+                if conn.execute('SELECT 1 FROM daily_cards WHERE day=? LIMIT 1', (day,)).fetchone():
+                    if observed is not None:
+                        raise RefreshObservationChanged()
+                    return {'day': day, 'state': 'blocked', 'error': 'REFRESH_LEGACY_CARDS_PRESENT'}
+            if observed is not None:
+                # Compare under the same write lock as the claim. A worker can
+                # settle or start a day between the status GET and reader POST.
+                current = (day, '', '') if row is None else None
+                if (row and row['format_version'] == 0 and row['state'] == 'completed' and not row['error']
+                        and row['started_at'] and row['finished_at']):
+                    current = (day, row['started_at'], row['finished_at'])
+                if day != self.day() or observed != current:
+                    raise RefreshObservationChanged()
             if row:
                 cutoff = (datetime.now(timezone.utc) - timedelta(minutes=30)).strftime('%Y-%m-%dT%H:%M:%SZ')
                 active = row['state'] == 'running' and row['started_at'] > cutoff

@@ -73,7 +73,7 @@ class ReadingState:
             visual = anchor.removeprefix('kh-visual-') if anchor.startswith('kh-visual-') else ''
             valid_anchors = {b['anchor'] for b in version['blocks']}
             if anchor and not saved and not visual and anchor not in valid_anchors and not hive_reader.valid_bookmark(anchor, version) and not re.fullmatch(
-                    r'(?:lesson-section-\d{1,2}|study-\d{1,18}|study-save|reader-start|backgrounds|conversation|layer-guide)', anchor):
+                    r'(?:lesson-section-\d{1,2}|study-\d{1,18}|study-save|reader-start|reader-outline|backgrounds|conversation|layer-guide)', anchor):
                 raise ValueError()
         except (ValueError, TypeError):
             raise StudyError(400, '閱讀草稿格式、長度或位置無效；尚未保存。') from None

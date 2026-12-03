@@ -191,6 +191,76 @@ class LoopbackTests(unittest.TestCase):
         self.assertLess(timing['ttft_ms'], 800)
         self.assertGreater(timing['first_line_ms'], 800)
 
+    def test_atomic_briefs_use_content_deadline_without_relaxing_total_or_validation(self):
+        from knowledge_hub import briefs
+        from checks.test_v11_briefs import ANSWER, pick
+
+        candidate = pick([('abstract', 'We introduce a technique to allocate the cache in reusable blocks.')])
+        valid = json.dumps(ANSWER, ensure_ascii=False)
+        for structured, content, document, total, expected in (
+            (True, True, valid, 2, ''),
+            (True, True, valid, .7, '模型逾時，未完成速讀內容。'),
+            (True, False, valid, 2, '模型首字逾時。'),
+            (False, True, valid, 2, '模型首字逾時。'),
+            (True, True, '{not-json}', 2, '模型回覆格式無效。'),
+        ):
+            with self.subTest(structured=structured, content=content, total=total, error=expected):
+                def response(handler, content=content, document=document):
+                    header(handler)
+                    if content:
+                        write(handler, delta(document[:1]))
+                    else:
+                        write(handler, delta(' \t', role='assistant') + sse({'choices': [
+                            {'delta': {'reasoning_content': 'reasoning only'}, 'finish_reason': None}
+                        ]}))
+                    Event().wait(.85)
+                    write(handler, delta(document[1:] if content else document) + delta(finish='stop'))
+
+                def stream(config, messages, **options):
+                    return model_stream.stream_model(config, messages, first_timeout=.5, total_timeout=total, **options)
+
+                self.action = response
+                config = model_stream.ModelConfig(self.base_url, 'fixture', structured=structured)
+                result = briefs.build_brief(candidate, briefs.model_generator(config, stream), max_attempts=1)
+                self.assertEqual(result['error'], expected)
+                self.assertEqual(result['state'], 'degraded' if expected else 'ready')
+                if content:
+                    self.assertLess(result['ttft_ms'], 500)
+                else:
+                    self.assertIsNone(result['ttft_ms'])
+                if not expected:
+                    self.assertGreater(result['total_ms'], 500)
+
+    def test_atomic_metric_repair_accepts_json_completed_after_first_content_deadline(self):
+        from knowledge_hub import briefs
+        from checks.test_v11_briefs import ANSWER, pick
+
+        candidate = pick([('results', '4 Results'), ('measured',
+                         'On the mixed queue, median latency dropped from 42 ms to 18 ms.')])
+        measurement = '在混合佇列測試中，延遲中位數由 42 ms 降到 18 ms。'
+        initial = {**ANSWER, 'l2': {**ANSWER['l2'], 'metrics': '延遲測成 99 ms。'}}
+
+        def response(handler):
+            header(handler)
+            schema = self.requests[-1][2]['response_format']['json_schema']['schema']
+            if set(schema['properties']) == {'metrics'}:
+                document = json.dumps({'metrics': measurement}, ensure_ascii=False)
+                write(handler, delta(document[:1]))
+                Event().wait(.85)
+                write(handler, delta(document[1:]) + delta(finish='stop'))
+            else:
+                write(handler, delta(json.dumps(initial, ensure_ascii=False)) + delta(finish='stop'))
+
+        def stream(config, messages, **options):
+            return model_stream.stream_model(config, messages, first_timeout=.5, total_timeout=2, **options)
+
+        self.action = response
+        config = model_stream.ModelConfig(self.base_url, 'fixture', structured=True)
+        result = briefs.build_brief(candidate, briefs.model_generator(config, stream), max_attempts=1)
+        self.assertEqual(len(self.requests), 2)
+        self.assertEqual(result['l2']['metrics'], measurement)
+        self.assertEqual(result['metrics_source']['presentation'], 'summary')
+
     def test_structured_first_section_escapes_and_arrives_before_rest_of_object(self):
         finish = Event()
         self.addCleanup(finish.set)

@@ -76,7 +76,7 @@ class RoomConnections(unittest.TestCase):
         self.assertEqual(status, 200)
         self.recommend.assert_called_once()
         self.assertEqual(str(self.recommend.call_args.args[2]['id']), self.version)
-        self.assertLess(raw.index('這篇連到你庫裡的舊知'), raw.index('data-layer-guide'))
+        self.assertLess(raw.index('id="study-save"'), raw.index('這篇連到你庫裡的舊知'))
         self.assertIn('這篇的入場條件呼應你對快取容量的疑問。', raw)
         doc = Page(raw)
         disclosure = [attrs for tag, attrs in doc.tags if tag == 'details' and 'data-connections-disclosure' in attrs]

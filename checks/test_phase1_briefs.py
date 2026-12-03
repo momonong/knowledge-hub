@@ -169,7 +169,7 @@ class Phase1Briefs(unittest.TestCase):
         self.assertNotIn('99%', result['l2']['metrics'])
         self.assertIn('stationary cameras', result['l2']['limits'])
 
-    def test_malformed_provider_is_retried_and_never_leaks_exception_details(self):
+    def test_malformed_answer_can_retry_but_transport_timeout_ends_dispatch(self):
         calls = []
 
         def generate(candidate):
@@ -179,8 +179,8 @@ class Phase1Briefs(unittest.TestCase):
             raise TimeoutError('SECRET_SENTINEL')
 
         result = build_brief(pick(), generate)
-        self.assertEqual(calls, ['arxiv:2611.90001'] * 3)
-        self.assertEqual((result['state'], result['attempts']), ('degraded', 3))
+        self.assertEqual(calls, ['arxiv:2611.90001'] * 2)
+        self.assertEqual((result['state'], result['attempts']), ('degraded', 2))
         self.assertTrue(result['error'])
         self.assertNotIn('SECRET_SENTINEL', str(result))
         self.assertIn('作者摘要', result['l2']['mechanism'])

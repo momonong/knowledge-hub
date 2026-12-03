@@ -13,6 +13,14 @@ android {
         targetSdk = 37
         versionCode = 12
         versionName = "1.0.10"
+        buildConfigField("boolean", "MVP_PREVIEW", "false")
+    }
+
+    buildTypes.create("mvp") {
+        initWith(buildTypes.getByName("release"))
+        applicationIdSuffix = ".preview"
+        versionNameSuffix = "-mvp"
+        buildConfigField("boolean", "MVP_PREVIEW", "true")
     }
 
     compileOptions {
@@ -21,8 +29,15 @@ android {
     }
 
     buildFeatures.compose = true
+    buildFeatures.buildConfig = true
     testOptions.unitTests.isIncludeAndroidResources = true
     packaging.resources.excludes += "/META-INF/{AL2.0,LGPL2.1}"
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType("mvp")) { variant ->
+        variant.hostTests[com.android.build.api.variant.HostTestBuilder.UNIT_TEST_TYPE]?.enable = true
+    }
 }
 
 dependencies {
@@ -54,6 +69,7 @@ dependencies {
 }
 
 tasks.withType<Test>().configureEach {
+    if (name == "testMvpUnitTest") filter.includeTestsMatching("*.MvpSitePolicyTest")
     providers.environmentVariable("KNOWLEDGE_HUB_ROBOLECTRIC_DIR").orNull?.let {
         systemProperty("robolectric.offline", "true")
         systemProperty("robolectric.dependency.dir", it)

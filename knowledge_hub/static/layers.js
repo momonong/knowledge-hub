@@ -183,10 +183,11 @@
     const content = root.querySelector('[data-layer-guide-content]');
     const retry = root.querySelector('[data-layer-guide-retry]');
     const fallback = root.querySelector('[data-layer-guide-fallback]');
+    const disclosure = root.closest('[data-guide-disclosure]');
     const hasFallback = workspace?.dataset.layerFallback === 'true';
     const roles = ['mechanism','evidence','boundary'];
     const handled = new Set();
-    let loading = false, currentRoute = 'primary', retryAllowed = false;
+    let loading = false, requested = false, currentRoute = 'primary', retryAllowed = false;
     let pendingAppQuestion = null, readyChips = null;
 
     function finishAppQuestion() {
@@ -216,6 +217,8 @@
         event.preventDefault();
         handled.add(key);
         pendingAppQuestion = {role,question};
+        if (disclosure) disclosure.open = true;
+        if (!requested) loadGuide();
         finishAppQuestion();
       });
       reader.dataset.khAppFollowup = '1';
@@ -262,7 +265,6 @@
       prose(hook,byRole.get('hook'));
       const mechanism = stage('mechanism','一起拆解機制');
       prose(mechanism,byRole.get('mechanism'));
-      visualCard(mechanism,result.visual);
       const check = byRole.get('mechanism').check;
       if (check?.question && check.answer) {
         const exercise = make(mechanism,'section','','guide-tradeoffs');
@@ -274,6 +276,7 @@
       }
       const evidence = stage('evidence','數據與代價');
       prose(evidence,byRole.get('evidence'));
+      visualCard(result.visual?.placement === 'results' ? evidence : mechanism, result.visual);
       const limits = make(evidence,'div','','guide-tradeoffs');
       make(limits,'h4','適用條件與限制');
       prose(limits,byRole.get('limits'));
@@ -310,6 +313,7 @@
     async function loadGuide(route = 'primary', explicitRetry = false) {
       if (loading) return;
       loading = true;
+      requested = true;
       readyChips = null;
       let verified = new Map();
       currentRoute = route;
@@ -364,7 +368,12 @@
     }
     retry.addEventListener('click',()=>loadGuide(currentRoute,retryAllowed));
     fallback.addEventListener('click',()=>loadGuide('fallback'));
-    loadGuide();
+    if (disclosure) {
+      disclosure.addEventListener('toggle', () => {
+        if (disclosure.open && !requested) loadGuide();
+      });
+    }
+    if (!disclosure || disclosure.open) loadGuide();
   }
 
   function setupWorkspace(root) {

@@ -52,6 +52,24 @@ class DailyHealth(unittest.TestCase):
             return FULL
         self.fail(f'Unexpected public fixture URL {url}')
 
+    def test_cached_preview_keeps_published_briefs_and_blocks_a_refresh(self):
+        self.publish()
+        before = self.daily.report()
+        try:
+            app = create_app(self.db, fetch=self.fetch_html, cached_only=True)
+        except TypeError as error:
+            self.fail(f'Cannot launch cached preview: {error}')
+        form = urlencode({'csrf':self.store.get_csrf_token()}).encode()
+        env = {}
+        setup_testing_defaults(env)
+        env.update(PATH_INFO='/sync', REQUEST_METHOD='POST', CONTENT_LENGTH=str(len(form)),
+                   HTTP_HOST='localhost', HTTP_ORIGIN='http://localhost',
+                   CONTENT_TYPE='application/x-www-form-urlencoded', **{'wsgi.input':io.BytesIO(form)})
+        statuses = []
+        list(app(env, lambda status, headers: statuses.append(status)))
+        self.assertEqual(statuses, ['409 Conflict'])
+        self.assertEqual(self.daily.report()['cards'], before['cards'])
+
     def test_normal_refresh_promotes_old_degraded_cards_after_all_model_overlays_are_ready(self):
         self.publish(degraded=5)
         before = self.daily.status()

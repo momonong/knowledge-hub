@@ -6,7 +6,7 @@ import unicodedata
 from decimal import Decimal
 from urllib.parse import quote, urlsplit
 
-from . import excerpts, lessons, local_study, pdf_evidence, source_reader, study_context, visuals
+from . import boundaries, excerpts, lessons, local_study, pdf_evidence, source_reader, study_context, visuals
 from .connections import reading_url
 from .metric_notation import UNIT_PATTERN as _MEASURE_UNIT, contains_displayed, plain_math as _plain_math
 from .sources import SAFE_ANCHOR_RE
@@ -19,7 +19,7 @@ MAX_QUOTE = 700
 MAX_SELECTION = 3000
 MAX_CATALOG_TEXT = 9600
 MAX_SECTION_TEXT = 2200
-_GUIDE_FORMAT = 2
+_GUIDE_FORMAT = 3
 _VALUE = r'[+-]?\d+(?:,\d{3})*(?:\.\d+)?'
 _FACTOR = re.compile(
     rf'\bby (?:a |the )?factor of\s+({_VALUE})(?=\s*(?:$|[;:)]|[.,](?!\d)|'
@@ -123,7 +123,7 @@ def _block_location(block, base):
     return direct
 
 
-def _panels(item, version, panels, requested=''):
+def _panels(item, version, panels, requested='', *, gallery=False):
     """Accept parsed HTML manifests or PDF panels with verifiable page URLs."""
     html = visuals.paper_url(item['key'], version['label'])
     pdf = pdf_evidence.pdf_source(item['key'], version['label'])
@@ -136,7 +136,10 @@ def _panels(item, version, panels, requested=''):
             return {}
         panels = panels.get('panels', ())
     result = {}
-    for panel in panels[:visuals.MAX_PANELS]:
+    # The gallery may contain a full set each from HTML and PDF. Evidence
+    # catalogs retain the limit of one set.
+    limit = 2 * visuals.MAX_PANELS if gallery else visuals.MAX_PANELS
+    for panel in panels[:limit]:
         if not isinstance(panel, dict):
             continue
         anchor = panel.get('anchor')
@@ -160,7 +163,10 @@ def _panels(item, version, panels, requested=''):
                 continue
         elif representation in {None, 'html'}:
             source = panel.get('source_url', manifest_source)
-            direct = f'{html}#{quote(anchor, safe="")}'
+            publisher = panel.get('publisher_anchor', anchor)
+            if publisher and not _anchor(publisher):
+                continue
+            direct = f'{html}#{quote(publisher, safe="")}' if publisher else html
             if source not in {html, direct}:
                 continue
         else:
@@ -333,7 +339,7 @@ def make_catalog(item, version, question='', anchor='', panels=(), *, selected_q
     return catalog
 
 
-def check_section(raw, catalog):
+def check_section(raw, catalog, *, requested_measurements=()):
     """Validate and resolve model IDs. Links and quotations come from the catalog."""
     if type(raw) is not dict or set(raw) != {'kind','text','ids'}:
         raise ValueError('回答段落格式無效。')
@@ -352,11 +358,20 @@ def check_section(raw, catalog):
     missing = visible in {MISSING, MISSING + '。', MISSING + '.'}
     if missing == bool(ids) or (MISSING in visible and not missing):
         raise ValueError('有依據的回答須提供引文，缺文時只接受「原文未交代」。')
+    section = {'kind':kind, 'text':MISSING if missing else text,
+               'citations':[{'id':ref, **catalog[ref]} for ref in ids], 'missing':missing}
+    equivalent = set()
+    if requested_measurements:
+        from .followup_measurements import checked_measurement, converted_durations
+        scoped = checked_measurement(section, requested_measurements)
+        if scoped is not section:
+            return scoped
+        if 'duration' in requested_measurements:
+            equivalent = converted_durations(section)
     claimed = _measures(text)
-    if claimed and not claimed.issubset(set().union(*(_measures(catalog[ref]['quote']) for ref in ids))):
+    if claimed and not claimed.issubset(equivalent.union(*(_measures(catalog[ref]['quote']) for ref in ids))):
         raise ValueError('回答的量化數字或單位未見於所引原文。')
-    return {'kind':kind, 'text':MISSING if missing else text,
-            'citations':[{'id':ref, **catalog[ref]} for ref in ids], 'missing':missing}
+    return section
 
 
 def _context(item, version, catalog):
@@ -420,6 +435,36 @@ def local_sections(item, version, question, anchor, catalog):
     return [evidence,limits,inference]
 
 
+def study_boundary(item, version, labels=None):
+    """Return one attributable sentence with the same fixed-edition anchor used by both guide routes."""
+    base = _edition_location(item, version)
+    if not base:
+        return {}
+    if labels is None:
+        labels = {block['anchor']:role for block, (role, _) in
+                  zip(version['blocks'], local_study.section_labels(version['blocks']))}
+    best, selected = (0, False), {}
+    for block in study_context.readable_blocks(version):
+        anchor = block['anchor']
+        role = labels.get(anchor)
+        direct = _block_location(block, base)
+        if not _anchor(anchor) or not direct or role == 'related':
+            continue
+        for start, end, complete in excerpts.sentence_spans(block['text']):
+            quote = block['text'][start:end]
+            if not 8 <= len(quote) <= MAX_QUOTE:
+                continue
+            strength = boundaries.strength(quote, role)
+            rank = strength, complete
+            if strength and rank > best:
+                best = rank
+                item_id, version_id = item['id'], str(version['id'])
+                key = 'E-' + _digest((item_id, version_id, version.get('content_hash'), anchor, quote, direct))[:24]
+                selected = {key:{'anchor':anchor, 'quote':quote, 'source_url':direct,
+                                 'href':reading_url(str(item_id), version_id, anchor)}}
+    return selected
+
+
 def _guide(item, version, figures):
     manifest = {'source':visuals.paper_url(item['key'],version['label']),
                 'panels':[{**panel, 'source_url':direct} for panel,direct in figures.values()]}
@@ -454,8 +499,10 @@ def _guide(item, version, figures):
     append('既有概念與基準對照',
            {'kind':'evidence','text':'作者在這段對照既有做法或基準。閱讀時先找比較對象，再核對設定及可直接比較的指標。',
             'ids':[baseline]} if baseline else _missing('evidence'))
-    limitations = source_reader.ask(context,'作者提到哪些限制？')['sections']
-    append('適用條件與限制',_from_reader('limits',limitations[0],catalog) if limitations else _missing('limits'))
+    limit = study_boundary(item, version)
+    raw = ({'kind':'limits','text':'作者在這段原文交代了適用範圍或限制。','ids':list(limit)}
+           if limit else _missing('limits'))
+    sections.append({'title':'適用條件與限制', **check_section(raw, limit)})
     inference = next((s for s in read['sections'] if s['kind'] == 'inference'),None)
     append('推論（明確標註）',_from_reader('inference',inference,catalog) if inference else _missing('inference'))
     return sections

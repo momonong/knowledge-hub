@@ -58,7 +58,7 @@ internal fun ReaderNavigationLayout(
     selected: ReaderDestination?,
     onSelect: (ReaderDestination) -> Unit,
     onManage: () -> Unit,
-    onUpdate: () -> Unit,
+    onUpdate: (() -> Unit)?,
     canNavigate: Boolean,
     showNavigation: Boolean,
     modifier: Modifier = Modifier,
@@ -157,7 +157,7 @@ private fun ReaderNavigation(
 @Composable
 private fun ReaderHeader(
     canNavigate: Boolean, articleParent: ReaderDestination?, onHome: () -> Unit,
-    onReturnToList: () -> Unit, onManage: () -> Unit, onUpdate: () -> Unit,
+    onReturnToList: () -> Unit, onManage: () -> Unit, onUpdate: (() -> Unit)?,
 ) {
     val colors = MaterialTheme.colorScheme
     Column(Modifier.fillMaxWidth().background(colors.surface).testTag("reader-header")) {
@@ -195,13 +195,15 @@ private fun ReaderHeader(
             ) {
                 Text("管理", style = MaterialTheme.typography.bodyLarge, maxLines = 1)
             }
-            IconButton(onClick = onUpdate, modifier = Modifier.size(48.dp).testTag("open-update")) {
-                Icon(
-                    painterResource(R.drawable.ic_app_update),
-                    contentDescription = "更新應用程式",
-                    modifier = Modifier.size(24.dp),
-                    tint = colors.primary,
-                )
+            if (onUpdate != null) {
+                IconButton(onClick = onUpdate, modifier = Modifier.size(48.dp).testTag("open-update")) {
+                    Icon(
+                        painterResource(R.drawable.ic_app_update),
+                        contentDescription = "更新應用程式",
+                        modifier = Modifier.size(24.dp),
+                        tint = colors.primary,
+                    )
+                }
             }
         }
         HorizontalDivider(color = colors.outlineVariant)

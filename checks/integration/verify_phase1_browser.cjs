@@ -77,10 +77,19 @@ async function closeDrawer(page) {
 }
 
 async function bookmark(page, readerUrl, anchor) {
-  const saved = page.waitForResponse(response => response.url().endsWith('/reading') && response.ok() &&
-    new URLSearchParams(response.request().postData()).get('anchor') === anchor);
-  await page.goto(readerUrl + '#' + encodeURIComponent(anchor));
-  await saved;
+  const target = new URL(readerUrl);
+  const item = Number(target.pathname.split('/').at(-1));
+  const version = target.searchParams.get('version');
+  target.hash = encodeURIComponent(anchor);
+  await page.goto(target.href);
+  // Reopening a position already in SQLite can reuse the record without a new save request.
+  await page.waitForFunction(async expected => {
+    const response = await fetch('/knowledge/export.json');
+    if (!response.ok) return false;
+    const {reading_sessions: sessions} = await response.json();
+    return sessions.some(row => row.item_id === expected.item && String(row.version_id) === expected.version
+      && row.anchor === expected.anchor);
+  }, {item,version,anchor}, {polling:250});
 }
 
 async function selectText(page, locator, length = 50) {
@@ -135,11 +144,15 @@ async function main() {
   page.on('request',countRequest);
   await card.locator('.daily-quick-read > summary').focus();
   await page.keyboard.press('Enter');
-  assert.equal(await card.locator('.daily-l2 dt').count(),4);
+  assert.equal(await card.locator('.daily-l2 dt').count(),3);
   assert(await card.locator('.daily-l2').isVisible());
   page.off('request',countRequest);
   assert.equal(requests,0);
   for (const action of ['skip','undo','later','undo']) {
+    const quick = card.locator('.daily-quick-read');
+    if (await quick.count() && await quick.getAttribute('open') === null) {
+      await quick.locator('summary').click();
+    }
     const posted = page.waitForResponse(r=>r.url().includes('/daily-choice') && r.request().method()==='POST');
     await Promise.all([page.waitForNavigation({waitUntil:'domcontentloaded'}),card.locator('[name=choice][value=' + action + ']').click()]);
     const postedResponse = await posted;
@@ -157,22 +170,24 @@ async function main() {
   for (const paper of papers) {
     const url = base + 'items/' + paper.item_id + '?version=' + paper.version_id;
     await page.goto(base);
-    const open = page.locator('#daily-' + paper.item_id).getByRole('button',{name:'取得全文並更新速讀',exact:true});
+    const story = page.locator('#daily-' + paper.item_id);
+    await story.locator('.daily-quick-read > summary').click();
+    const open = story.getByRole('button',{name:'取得全文並更新速讀',exact:true});
     await Promise.all([page.waitForURL(current => current.pathname === '/knowledge/items/' + paper.item_id
       && /^\d+$/.test(current.searchParams.get('version') || '')),open.click()]);
     const acquired = await page.locator('[data-reader]').getAttribute('data-version');
     assert.equal(await page.locator('[data-room-source] .room-source-links').getByRole('link',
-      {name:'出版者原文',exact:false}).getAttribute('href'),paper.html);
+      {name:'出版者原文',exact:false,includeHidden:true}).getAttribute('href'),paper.html);
     // Re-parsing historical MathML can create a new immutable extraction of the same
     // publisher edition. The saved original must still open at its original local ID.
     if (String(acquired) !== String(paper.version_id)) await page.goto(url);
     assert.equal(await page.locator('[data-reader]').getAttribute('data-version'),String(paper.version_id));
+    await page.locator('[data-guide-disclosure] > summary').click();
     const guide = page.locator('[data-layer-guide-content]');
     await guide.locator('a').first().waitFor({state:'attached'});
     const left = page.locator('#panel-lesson');
     const right = page.locator('#panel-original');
-    assert(await left.isVisible() && await right.isVisible());
-    assert((await left.boundingBox()).x < (await right.boundingBox()).x);
+    assert(await left.isVisible());
     const citations = guide.locator('.guide-citations:visible').first();
     await citations.locator(':scope > summary').click();
     const cite = citations.locator('a[href*="/knowledge/items/"][href*="#"]').first();
@@ -191,7 +206,8 @@ async function main() {
         block?.classList.contains('room-highlight') && rect.bottom > Math.max(frame.top, 0) &&
         rect.top < Math.min(frame.bottom, innerHeight);
     },target);
-    assert(await left.isVisible());
+    assert(await left.isVisible() && await right.isVisible());
+    assert((await left.boundingBox()).x < (await right.boundingBox()).x);
     const tables = right.locator('.visual-card').filter({has:page.locator('table')});
     await tables.first().waitFor({state:'attached',timeout:65000});
     const figure = right.locator('.visual-card').filter({
@@ -227,7 +243,8 @@ async function main() {
   const guideUrl = base + 'items/' + paper.item_id + '/guide?version=' + paper.version_id;
   const guideResponse = page.waitForResponse(response => response.url() === guideUrl && response.ok());
   await page.goto(readerUrl);
-  const localGuide = await (await guideResponse).json();
+  await page.locator('[data-guide-disclosure] > summary').click();
+  await guideResponse;
   await page.locator('[data-layer-guide-content] a').first().waitFor({state:'attached'});
   await layout(page,'desktop-reader');
   const guideQuote = page.locator('[data-layer-guide-content] .prose[data-layer-quote]:visible').first();
@@ -334,9 +351,6 @@ async function main() {
   await start(port,true);
   const recovery = await login(1366,900);
   const retryPage = recovery.page;
-  // L3 is already exercised above. Its automatic request otherwise consumes
-  // the controlled provider's first-call timeout intended for the L4 test.
-  await retryPage.route(guideUrl, route => route.fulfill({json:localGuide}));
   await retryPage.goto(readerUrl);
   await openDrawer(retryPage);
   await retryPage.locator('#followup').fill('RecordFolder 的長短期記錄怎麼分組？');

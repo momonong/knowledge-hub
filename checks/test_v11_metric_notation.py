@@ -95,6 +95,34 @@ class MetricNotationTest(unittest.TestCase):
             captures.act(self.item, self.version,
                          {**tag, 'request_id': 'fabricated-metric-capture', 'quote': DISPLAY.replace('71%', '81%')})
 
+    def test_followup_transition_binds_dataset_metric_index_order_and_direction(self):
+        service = Followups(self.store, self.routes)
+        cases = {
+            'valid': GENERATED,
+            'swapped': GENERATED.replace('60', 'temp').replace('71', '60').replace('temp', '71'),
+            'wrong-direction': GENERATED.replace('提升', '下降'),
+            'wrong-dataset': GENERATED.replace('CoralBench', 'OtherBench'),
+            'wrong-metric': GENERATED.replace('recall', 'precision'),
+            'wrong-index': GENERATED.replace('_{1}', '_{2}'),
+        }
+        for key, claim in cases.items():
+            def transport(_config, messages, **kwargs):
+                packet = json.loads(messages[-1]['content'])
+                ref = next(entry['id'] for entry in packet['evidence'] if AUTHOR in entry['quote'])
+                yield json.dumps({'kind': 'evidence', 'text': claim, 'ids': [ref]})
+                for kind in ('limits', 'inference'):
+                    yield json.dumps({'kind': kind, 'text': '原文未交代', 'ids': []})
+
+            with self.subTest(key=key), patch('knowledge_hub.model_stream.stream_model', side_effect=transport):
+                events = list(service.run(self.item, self.version, '這個指標的結果是多少？', 'measure', 'metric-' + key))
+                self.assertEqual(events[-1][0], 'done', events[-1])
+                answer = events[1][1]
+                if key == 'valid':
+                    self.assertEqual(answer['text'], DISPLAY)
+                else:
+                    self.assertIn(AUTHOR, answer['text'])
+                    self.assertEqual(answer['attribution']['reason'], 'comparison_attribution_unverified')
+
     def test_followup_stream_history_and_replay_use_the_same_display_only_projection(self):
         def transport(_config, messages, **kwargs):
             packet = json.loads(messages[-1]['content'])

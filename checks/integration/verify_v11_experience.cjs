@@ -15,6 +15,7 @@ async function navigate(page, id) {
   await page.goto(base);
   const pending = page.waitForResponse(r=>new URL(r.url()).pathname.endsWith('/guide'));
   await page.locator('#daily-'+id+' .briefing-start').click();
+  await page.locator('[data-guide-disclosure] > summary').click();
   const guide = await (await pending).json();
   assert.equal(guide.mode,'model',JSON.stringify(guide.model));
   await page.locator('[data-guide-chip=mechanism]').waitFor({state:'attached'});

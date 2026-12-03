@@ -11,7 +11,7 @@ _END = re.compile(r'[.!?。！？][\"\'”’」』）\]]*(?=\s|$|[\u3400-\u9fff
 # in a wide PDF layout made unrelated article pages stall on corpus retrieval.
 _BACKMATTER = re.compile(r'(?im)(?:^[ \t]*(?:\d[.\d]*[ \t]+)?|(?<![ \t])[ \t]{5,})(?:references|bibliography|acknowledg(?:e)?ments|參考文獻|致謝)[ \t]*$')
 _RESUME = re.compile(r'(?im)^[ \t]*(?:appendix\b[^\n]*|[A-Z][ \t]{2,}[^\n]+|\d[.\d]*[ \t]+(?:methods?|limitations?|conclusions?)[^\n]*)$')
-_ABBREVIATION = re.compile(r'\b(?:al|et|e\.g|i\.e|fig|eq|dr|mr|vs|etc)\.$', re.I)
+_ABBREVIATION = re.compile(r'\b(?:al|et|e\.g|i\.e|fig|eq|sec|sect|dr|mr|vs|etc)\.$', re.I)
 _MECHANISM = re.compile(r'\b(?:we (?:propose|introduce|use|present)|encod\w*|retriev\w*|generat\w*|method|approach|model)\b|方法|機制|檢索|生成', re.I)
 _HEADING = re.compile(r'^(?:\d+(?:\.\d+)*\s+[^.!?。]{2,80}|Abstract|Introduction|Conclusion|Methods?|Reader|摘要|結論)$', re.I)
 _EXPLAINS = re.compile(r'\b(?:we (?:propose|introduce|explore|present)|consists? of|is based on|is composed of|first (?:uses?|retrieves?|encodes?))\b|首先|方法是|機制是', re.I)

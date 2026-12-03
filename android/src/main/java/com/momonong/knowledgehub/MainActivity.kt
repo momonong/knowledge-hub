@@ -31,17 +31,19 @@ class MainActivity : ComponentActivity() {
                         onBackAtRoot = ::finish,
                         loginForUpdate = loginForUpdate,
                         onReturnToUpdate = ::openUpdate,
-                        onUpdate = ::openUpdate,
+                        onUpdate = if (BuildConfig.MVP_PREVIEW) null else ::openUpdate,
                     )
                 }
-                NativeUpdateDialog(
-                    visible = updateVisible,
-                    onDismiss = { updateVisible = false },
-                    onLogin = {
-                        updateVisible = false
-                        loginForUpdate = true
-                    },
-                )
+                if (!BuildConfig.MVP_PREVIEW) {
+                    NativeUpdateDialog(
+                        visible = updateVisible,
+                        onDismiss = { updateVisible = false },
+                        onLogin = {
+                            updateVisible = false
+                            loginForUpdate = true
+                        },
+                    )
+                }
             }
         }
     }
