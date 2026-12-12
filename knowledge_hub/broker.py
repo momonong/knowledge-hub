@@ -20,7 +20,7 @@ def encoded(value):
     return json.dumps(value, ensure_ascii=False, separators=(',', ':'), allow_nan=False)
 
 
-def read_token(path):
+def read_token(path, *, allow_root_group_read=False):
     """Read a bounded private regular file using a no-follow descriptor."""
     fd = None
     try:
@@ -29,8 +29,11 @@ def read_token(path):
         with directory(path.absolute().parent) as parent:
             fd = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent)
         info = os.fstat(fd)
-        if (not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077
-                or info.st_uid != os.getuid() or not 1 <= info.st_size <= 8192):
+        owner_private = info.st_uid == os.getuid() and not info.st_mode & 0o077
+        root_managed = (allow_root_group_read and info.st_uid == 0 and info.st_gid == os.getegid()
+                        and stat.S_IMODE(info.st_mode) in (0o440, 0o640))
+        if (not stat.S_ISREG(info.st_mode) or not (owner_private or root_managed)
+                or not 1 <= info.st_size <= 8192):
             raise ValueError('Invalid private file')
         with os.fdopen(fd, 'rb') as stream:
             fd = None

@@ -1,10 +1,13 @@
 import json
+import os
+import stat
 import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Event, Thread
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from knowledge_hub import model_stream
@@ -47,6 +50,50 @@ def write(handler, value, *, chunked=False):
 
 
 class StreamTests(unittest.TestCase):
+    def test_installed_household_profile_accepts_only_its_private_qwen_route(self):
+        example = Path(__file__).resolve().parents[1] / "deploy/household-qwen.env.example"
+        env = dict(line.split("=", 1) for line in example.read_text().splitlines() if line)
+        url, token, model = (env["KH_PRIMARY_" + key] for key in ("BASE_URL", "TOKEN_FILE", "MODEL"))
+        self.assertEqual(env["KH_BRIEF_MODEL"], "primary")
+        self.assertEqual(env["KH_PRIMARY_STRUCTURED"], "true")
+        config = model_stream.ModelConfig(url, model, token, env["KH_PRIMARY_REASONING_EFFORT"], structured=True)
+        self.assertEqual(config.model, "qwen4-35b-a3b")
+        for args in ((url, "gemma4:26b", token), (url, model, None),
+                     ("https://example.invalid/v1", model, token), (url, model, token, "high")):
+            with self.subTest(args=args), self.assertRaises(model_stream.ModelStreamError):
+                model_stream.ModelConfig(*args)
+
+    def test_root_managed_read_only_group_token_for_private_model(self):
+        from knowledge_hub.broker import read_token
+
+        with TemporaryDirectory() as tmp:
+            token = Path(tmp) / 'fixture-token'
+            token.write_text('synthetic-model-token', encoding='ascii')
+            info = SimpleNamespace(st_uid=0, st_gid=os.getegid(),
+                                   st_mode=stat.S_IFREG | 0o640, st_size=token.stat().st_size)
+            local = model_stream.ModelConfig('http://127.0.0.1:8499/v1', 'fixture', token)
+            hosted = model_stream.ModelConfig('https://example.invalid/v1', 'fixture', token)
+            messages = [{'role': 'user', 'content': 'fixture'}]
+            with (patch('knowledge_hub.broker.os.fstat', return_value=info),
+                  patch.object(model_stream.http.client, 'HTTPConnection') as connection,
+                  patch.object(model_stream, '_completion_lines', return_value=iter(['fixture']))):
+                upstream = connection.return_value
+                response = upstream.getresponse.return_value.__enter__.return_value
+                response.status = 200
+                response.getheader.return_value = 'text/event-stream'
+                self.assertEqual(list(model_stream._fetch_lines(local, messages, lambda: None, None, False)), ['fixture'])
+                self.assertEqual(upstream.request.call_args.kwargs['headers']['Authorization'], 'Bearer synthetic-model-token')
+                with self.assertRaises(ValueError):
+                    read_token(token)
+                for config, gid, mode in ((hosted, os.getegid(), 0o640), (local, os.getegid()+1, 0o640),
+                                          (local, os.getegid(), 0o660), (local, os.getegid(), 0o644)):
+                    with self.subTest(url=config.base_url, mode=oct(mode), gid=gid):
+                        info.st_gid, info.st_mode = gid, stat.S_IFREG | mode
+                        with self.assertRaises(model_stream.ModelStreamError) as failure:
+                            list(model_stream._fetch_lines(config, messages, lambda: None, None, False))
+                        self.assertEqual(failure.exception.code, 'invalid_config')
+                upstream.request.assert_called_once()
+
     def test_structured_abstention_has_no_ids_and_only_the_checked_missing_text(self):
         from knowledge_hub.followup import _response_schema
         items = _response_schema(['S1','S2'])['properties']['sections']['items']
