@@ -54,6 +54,12 @@ class ModelStreamError(RuntimeError):
         super().__init__(_ERROR_MESSAGES[code])
 
 
+# This credential is issued for the household loopback service and this model only.
+_HOUSEHOLD_URL = "http://127.0.0.1:18601/v1"
+_HOUSEHOLD_TOKEN = "/etc/knowledge-hub/home-api.token"
+_HOUSEHOLD_MODEL = "qwen4-35b-a3b"
+
+
 @dataclass(frozen=True)
 class ModelConfig:
     base_url: str
@@ -74,6 +80,11 @@ class ModelConfig:
                 if not isinstance(path, str) or not 1 <= len(path) <= 4096 or "\x00" in path:
                     raise ValueError
                 object.__setattr__(self, "token_file", path)
+            endpoint = url.geturl().rstrip("/")
+            if endpoint == _HOUSEHOLD_URL or self.token_file == _HOUSEHOLD_TOKEN:
+                if (endpoint != _HOUSEHOLD_URL or self.token_file != _HOUSEHOLD_TOKEN
+                        or self.model != _HOUSEHOLD_MODEL or self.reasoning_effort not in (None, "none")):
+                    raise ValueError
         except (TypeError, ValueError):
             raise ModelStreamError("invalid_config") from None
         object.__setattr__(self, "base_url", url.geturl().rstrip("/"))
@@ -279,11 +290,14 @@ def _worker(deadline: float) -> None:
 
 
 def _fetch_lines(config: ModelConfig, messages, first_content, response_schema, stream_sections):
+    url = urlsplit(config.base_url)
     try:
-        token = read_token(config.token_file) if config.token_file is not None else None
+        # ModelConfig allows plain HTTP only for literal loopback addresses.
+        # A root-managed relay credential may be read by the service group.
+        token = (read_token(config.token_file, allow_root_group_read=url.scheme == 'http')
+                 if config.token_file is not None else None)
     except ValueError:
         raise ModelStreamError("invalid_config") from None
-    url = urlsplit(config.base_url)
     connection_type = http.client.HTTPSConnection if url.scheme == "https" else http.client.HTTPConnection
     connection = connection_type(url.hostname, url.port, timeout=None)
     headers = {"Accept": "text/event-stream", "Content-Type": "application/json"}

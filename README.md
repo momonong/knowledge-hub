@@ -15,14 +15,16 @@ python3.12 -B -m knowledge_hub --db .local/knowledge.sqlite3 --port 8765 --quiet
 
 [開啟本機首頁](http://127.0.0.1:8765/) · [查看抓取時間、來源與快取狀態](http://127.0.0.1:8765/discovery/status)
 
-要使用真實模型，請將下列端點及模型名稱換成自己已配置的 OpenAI-compatible 服務。如果服務支援嚴格 JSON Schema，可加入 `--primary-structured`。需要認證時，由 `--primary-token-file` 指向本機受保護的憑證檔。
+家用文字模型使用 4090 的 Qwen4。若在設有 Selfhost 私有入口的主機執行，可用下列方式指定模型。服務帳號需能讀取自己的憑證檔。其他部署可指定自己的 OpenAI 相容端點與模型。
 
 ```bash
-mkdir -p .local
 python3.12 -B -m knowledge_hub --db .local/knowledge.sqlite3 --port 8765 \
-  --primary-base-url http://127.0.0.1:11434/v1 --primary-model YOUR_MODEL \
-  --brief-model primary --quiet
+  --primary-base-url http://127.0.0.1:18601/v1 --primary-model qwen4-35b-a3b \
+  --primary-token-file /etc/knowledge-hub/home-api.token --primary-structured \
+  --primary-reasoning-effort none --brief-model primary --quiet
 ```
+
+服務部署亦可載入[等效的環境設定](deploy/household-qwen.env.example)。模型由 Selfhost 管理，啟動閱讀程式不會啟動 Ollama。未配置模型時保留原有本機閱讀方式。
 
 程式執行期間，內建排程於台灣時間 07:00 更新。L1 與 L2 在背景產生，補到同一出版版次的全文後可重算。L3 導讀按文章版本快取，L4 追問逐段串流，只有通過引文 ID 校驗的段落才會顯示。
 
